@@ -1,0 +1,779 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import StatusModal, { type EnvStatusRow } from "./StatusModal";
+import { SAMPLE_WORKBENCH_ANALYSIS } from "../../lib/sample-analysis";
+import type { AnalyzeFocusMode, WorkbenchAnalysis } from "../../types/wechat";
+
+interface WorkbenchClientProps {
+  envRows: EnvStatusRow[];
+  missingEnv: string[];
+  activeModel: string;
+  llmBaseUrl: string;
+  hasAccessPin: boolean;
+}
+
+type LeftTab = "overview" | "tokens";
+type RightTab = "render" | "html" | "react";
+type ViewportSize = "desktop" | "tablet" | "mobile";
+
+/**
+ * 将用户粘贴/选择的图片压缩缩放至最长边 ≤ 1600px，
+ * 确保 Vercel Serverless 请求体远低于 4.5MB 上限且视觉模型推理更快。
+ */
+async function compressImageFile(file: File | Blob): Promise<string> {
+  const rawUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("读取图片失败"));
+    reader.readAsDataURL(file);
+  });
+
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1600;
+      let { width, height } = img;
+      if (width <= maxDim && height <= maxDim && rawUrl.length < 1_400_000) {
+        resolve(rawUrl);
+        return;
+      }
+      const scale = Math.min(maxDim / width, maxDim / height, 1);
+      width = Math.round(width * scale);
+      height = Math.round(height * scale);
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(rawUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL("image/jpeg", 0.9));
+    };
+    img.onerror = () => resolve(rawUrl);
+    img.src = rawUrl;
+  });
+}
+
+function buildIframeSrcDoc(htmlPreview: string): string {
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif; }
+  </style>
+</head>
+<body>
+${htmlPreview || '<div class="min-h-screen bg-[#0D0D0F] text-zinc-400 grid place-items-center text-sm">暂无可渲染 HTML 片段</div>'}
+</body>
+</html>`;
+}
+
+export default function WorkbenchClient({
+  envRows,
+  missingEnv,
+  activeModel,
+  llmBaseUrl,
+  hasAccessPin,
+}: WorkbenchClientProps) {
+  const [imageDataUrl, setImageDataUrl] = useState<string>("");
+  const [figmaUrl, setFigmaUrl] = useState<string>("");
+  const [focus, setFocus] = useState<AnalyzeFocusMode>("faithful");
+  const [modelOverride, setModelOverride] = useState<string>(activeModel || "deepseek-flash");
+  const [pin, setPin] = useState<string>("");
+
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string>("");
+  const [toast, setToast] = useState<string>("");
+  const [dragging, setDragging] = useState(false);
+
+  const [analysis, setAnalysis] = useState<WorkbenchAnalysis>(SAMPLE_WORKBENCH_ANALYSIS);
+  const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string>("");
+  const [metaInfo, setMetaInfo] = useState<{ model: string; durationMs?: number; isSample?: boolean }>({
+    model: activeModel || "deepseek-flash",
+    isSample: true,
+  });
+
+  const [leftTab, setLeftTab] = useState<LeftTab>("overview");
+  const [rightTab, setRightTab] = useState<RightTab>("render");
+  const [viewport, setViewport] = useState<ViewportSize>("desktop");
+  const [statusOpen, setStatusOpen] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), 2400);
+  }, []);
+
+  const handleImageBlob = useCallback(
+    async (blob: File | Blob) => {
+      try {
+        const compressed = await compressImageFile(blob);
+        setImageDataUrl(compressed);
+        setSourcePreviewUrl(compressed);
+        setErrorMsg("");
+        showToast("已载入截图，点击「开始视觉解析」即可生成预览");
+      } catch (e) {
+        setErrorMsg((e as Error).message);
+      }
+    },
+    [showToast]
+  );
+
+  // 全局 Ctrl+V 粘贴截图支持
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith("image/")) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            void handleImageBlob(blob);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [handleImageBlob]);
+
+  async function runAnalyze(explicitMode?: "image" | "figma") {
+    const mode = explicitMode ?? (imageDataUrl ? "image" : "figma");
+    if (mode === "image" && !imageDataUrl) {
+      setErrorMsg("请先粘贴（Ctrl+V）或上传一张 UI 截图，或在下方填入 Figma 链接");
+      return;
+    }
+    if (mode === "figma" && !figmaUrl.trim()) {
+      setErrorMsg("请填写 Figma 画板链接，或直接粘贴截图");
+      return;
+    }
+
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      const res = await fetch("/api/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          imageDataUrl: mode === "image" ? imageDataUrl : undefined,
+          figmaUrl: mode === "figma" ? figmaUrl.trim() : undefined,
+          focus,
+          modelOverride,
+          pin: pin || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || `请求失败 (${res.status})`);
+      }
+      setAnalysis(json.result);
+      if (json.sourceImageUrl) setSourcePreviewUrl(json.sourceImageUrl);
+      setMetaInfo({
+        model: json.meta?.model || modelOverride,
+        durationMs: json.meta?.durationMs,
+        isSample: false,
+      });
+      setRightTab("render");
+      showToast("解析与渲染代码生成完成");
+    } catch (e) {
+      setErrorMsg((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function copyText(text: string, label: string) {
+    navigator.clipboard.writeText(text).then(
+      () => showToast(`已复制 ${label}`),
+      () => showToast("复制失败，请手动选中复制")
+    );
+  }
+
+  function copyCssVariables() {
+    const lines = [":root {"];
+    for (const c of analysis.colors) {
+      const varName = c.role.replace(/[^a-zA-Z0-9_-]/g, "-").toLowerCase() || "color";
+      lines.push(`  --token-${varName}: ${c.hex}; /* ${c.name} */`);
+    }
+    lines.push("}");
+    copyText(lines.join("\n"), "CSS :root 变量");
+  }
+
+  function openInNewWindow() {
+    const win = window.open("", "_blank");
+    if (!win) {
+      showToast("浏览器拦截了新窗口，请允许弹窗后重试");
+      return;
+    }
+    win.document.open();
+    win.document.write(buildIframeSrcDoc(analysis.htmlPreview));
+    win.document.close();
+  }
+
+  const iframeSrcDoc = useMemo(
+    () => buildIframeSrcDoc(analysis.htmlPreview),
+    [analysis.htmlPreview]
+  );
+
+  const iframeWidth =
+    viewport === "mobile" ? "390px" : viewport === "tablet" ? "768px" : "100%";
+
+  const isDeepSeek = /deepseek\.com/i.test(llmBaseUrl);
+
+  return (
+    <div className="wb-shell">
+      <header className="wb-header">
+        <div className="wb-brand">
+          <div className="liquid-badge">AF</div>
+          <div>
+            <div className="wb-brand-title">
+              AF<span style={{ opacity: 0.45 }}>·</span>
+              <span className="studio-gradient-text">Figma</span> UI Studio
+            </div>
+            <div className="wb-brand-sub">
+              截图 / Figma 链接 → Design Tokens 提取 → 实时沙箱渲染与代码生成
+            </div>
+          </div>
+        </div>
+
+        <div className="wb-header-right">
+          <button
+            className="wb-pill-btn"
+            onClick={() => {
+              setAnalysis(SAMPLE_WORKBENCH_ANALYSIS);
+              setMetaInfo({ model: modelOverride, isSample: true });
+              setRightTab("render");
+              showToast("已恢复默认示例展示");
+            }}
+          >
+            示例预览
+          </button>
+
+          <button
+            className={`wb-pill-btn ${missingEnv.length === 0 ? "active" : ""}`}
+            onClick={() => setStatusOpen(true)}
+          >
+            <span>{missingEnv.length === 0 ? "● 企微网关已就绪" : "⚙ 系统状态"}</span>
+          </button>
+        </div>
+      </header>
+
+      {toast && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: 20,
+            right: 20,
+            zIndex: 60,
+            padding: "8px 16px",
+            borderRadius: 9999,
+            fontSize: 12.5,
+            background: "rgba(10, 22, 18, 0.92)",
+            backdropFilter: "blur(14px)",
+            border: "1px solid rgba(52,211,153,0.45)",
+            color: "#a7f3d0",
+            boxShadow: "0 14px 36px rgba(0,0,0,0.55)",
+          }}
+        >
+          ✓ {toast}
+        </div>
+      )}
+
+      <main className="wb-main">
+        {/* 左侧：输入台 + Design Tokens / 规范诊断 */}
+        <section className="wb-left-col">
+          <div className="studio-glow-ring dropzone">
+            <div
+              className={`dropzone-area ${dragging ? "dragging" : ""}`}
+              onClick={() => fileInputRef.current?.click()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragging(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file && file.type.startsWith("image/")) {
+                  void handleImageBlob(file);
+                }
+              }}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleImageBlob(file);
+                }}
+              />
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: "#fafafa" }}>
+                {imageDataUrl ? "✅ 已就绪：画板截图（点击更换或 Ctrl+V 覆盖）" : "📋 直接按 Ctrl+V 粘贴截图，或拖拽/点击上传"}
+              </div>
+              <div style={{ fontSize: 12, color: "var(--obs-muted)", marginTop: 4 }}>
+                纯截图直连视觉模型，完全绕过 Figma 官方 API 限流
+              </div>
+            </div>
+
+            {sourcePreviewUrl && (
+              <div
+                style={{
+                  borderRadius: 12,
+                  overflow: "hidden",
+                  border: "1px solid var(--obs-border)",
+                  background: "#09090b",
+                  maxHeight: 160,
+                  display: "grid",
+                  placeItems: "center",
+                  position: "relative",
+                }}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={sourcePreviewUrl}
+                  alt="待分析 UI 参考图"
+                  style={{ maxWidth: "100%", maxHeight: 158, objectFit: "contain" }}
+                />
+                {imageDataUrl && (
+                  <button
+                    className="wb-pill-btn"
+                    style={{ position: "absolute", top: 8, right: 8, height: 26, fontSize: 11 }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setImageDataUrl("");
+                      setSourcePreviewUrl("");
+                    }}
+                  >
+                    清除图片
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                type="url"
+                className="wb-input"
+                placeholder="或粘贴 Figma 链接（https://www.figma.com/design/...）"
+                value={figmaUrl}
+                onChange={(e) => setFigmaUrl(e.target.value)}
+              />
+            </div>
+
+            {hasAccessPin && (
+              <input
+                type="password"
+                className="wb-input"
+                placeholder="输入访问口令 (ACCESS_PIN)"
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+              />
+            )}
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <select
+                  className="wb-select"
+                  value={focus}
+                  onChange={(e) => setFocus(e.target.value as AnalyzeFocusMode)}
+                  title="解析策略"
+                >
+                  <option value="faithful">高保真复刻渲染</option>
+                  <option value="tokens">Design Tokens 深度提取</option>
+                  <option value="redesign">美学升级重构</option>
+                </select>
+
+                {isDeepSeek ? (
+                  <select
+                    className="wb-select"
+                    value={modelOverride}
+                    onChange={(e) => setModelOverride(e.target.value)}
+                    title="视觉模型选择"
+                  >
+                    <option value="deepseek-flash">deepseek-flash (极速)</option>
+                    <option value="deepseek-v4-pro">deepseek-v4-pro (旗舰)</option>
+                  </select>
+                ) : (
+                  <input
+                    className="wb-select"
+                    style={{ width: 170 }}
+                    value={modelOverride}
+                    onChange={(e) => setModelOverride(e.target.value)}
+                    placeholder="视觉模型名"
+                  />
+                )}
+              </div>
+
+              <button
+                className="studio-gradient-fill"
+                style={{ padding: "9px 18px", borderRadius: 11, fontSize: 13 }}
+                disabled={loading}
+                onClick={() => void runAnalyze(imageDataUrl ? "image" : "figma")}
+              >
+                {loading ? "✦ 视觉解析渲染中..." : "✦ 开始解析与渲染"}
+              </button>
+            </div>
+
+            {errorMsg && (
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  background: "rgba(239, 68, 68, 0.14)",
+                  border: "1px solid rgba(248, 113, 113, 0.35)",
+                  color: "#fecaca",
+                  fontSize: 12.5,
+                  lineHeight: 1.5,
+                }}
+              >
+                ⚠️ {errorMsg}
+              </div>
+            )}
+          </div>
+
+          {/* 左侧下半部分：Design Tokens & 体验审查 */}
+          <div className="glass-panel" style={{ padding: 18 }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 10,
+                marginBottom: 14,
+                flexWrap: "wrap",
+              }}
+            >
+              <div className="wb-tabs">
+                <button
+                  className={`wb-tab ${leftTab === "overview" ? "active" : ""}`}
+                  onClick={() => setLeftTab("overview")}
+                >
+                  规范与审查
+                </button>
+                <button
+                  className={`wb-tab ${leftTab === "tokens" ? "active" : ""}`}
+                  onClick={() => setLeftTab("tokens")}
+                >
+                  Design Tokens ({analysis.colors.length})
+                </button>
+              </div>
+              <span style={{ fontSize: 11.5, color: "var(--obs-muted)" }}>
+                {metaInfo.isSample ? "示例模式" : `${metaInfo.model} · ${((metaInfo.durationMs ?? 0) / 1000).toFixed(1)}s`}
+              </span>
+            </div>
+
+            {leftTab === "overview" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 16, fontWeight: 600 }}>{analysis.title}</div>
+                    <div style={{ fontSize: 12, color: "#6ee7b7", marginTop: 3 }}>
+                      {analysis.componentType} · {analysis.aestheticStyle}
+                    </div>
+                  </div>
+                  <div
+                    className="tabular-nums"
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: 12,
+                      background: "rgba(16,185,129,0.14)",
+                      border: "1px solid rgba(52,211,153,0.35)",
+                      fontWeight: 700,
+                      fontSize: 16,
+                      color: "#6ee7b7",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {analysis.usabilityScore.toFixed(1)} / 10
+                  </div>
+                </div>
+
+                {analysis.summary && (
+                  <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: "var(--obs-muted)" }}>
+                    {analysis.summary}
+                  </p>
+                )}
+
+                {analysis.interfaceLevels.length > 0 && (
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "#e4e4e7" }}>
+                      📐 界面结构层级
+                    </div>
+                    <ul
+                      style={{
+                        margin: 0,
+                        paddingLeft: 18,
+                        fontSize: 12.5,
+                        lineHeight: 1.7,
+                        color: "var(--obs-muted)",
+                      }}
+                    >
+                      {analysis.interfaceLevels.map((lvl, idx) => (
+                        <li key={idx}>{lvl}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {analysis.suggestions.length > 0 && (
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8, color: "#e4e4e7" }}>
+                      💡 体验与视觉优化建议
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      {analysis.suggestions.map((s, idx) => (
+                        <div
+                          key={idx}
+                          style={{
+                            padding: "10px 12px",
+                            borderRadius: 11,
+                            background: "rgba(255,255,255,0.03)",
+                            border: "1px solid var(--obs-border)",
+                          }}
+                        >
+                          <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                            <span
+                              style={{
+                                fontSize: 10.5,
+                                padding: "1px 6px",
+                                borderRadius: 9999,
+                                marginRight: 6,
+                                background:
+                                  s.priority === "high"
+                                    ? "rgba(244,63,94,0.2)"
+                                    : "rgba(16,185,129,0.18)",
+                                color: s.priority === "high" ? "#fda4af" : "#6ee7b7",
+                              }}
+                            >
+                              {s.priority.toUpperCase()}
+                            </span>
+                            {s.title}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: "var(--obs-muted)",
+                              marginTop: 4,
+                              lineHeight: 1.55,
+                            }}
+                          >
+                            {s.detail}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>🎨 提取色板（点击复制 HEX）</span>
+                  <button className="wb-pill-btn" style={{ height: 28, fontSize: 11.5 }} onClick={copyCssVariables}>
+                    复制 :root CSS
+                  </button>
+                </div>
+
+                <div className="swatch-grid">
+                  {analysis.colors.map((c, idx) => (
+                    <button
+                      key={`${c.hex}-${idx}`}
+                      className="swatch-card"
+                      onClick={() => copyText(c.hex, c.hex)}
+                      title={`点击复制 ${c.hex}`}
+                    >
+                      <span className="swatch-chip" style={{ background: c.hex }} />
+                      <span style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, color: "#fafafa" }}>{c.name}</div>
+                        <div
+                          style={{
+                            fontSize: 11,
+                            fontFamily: "monospace",
+                            color: "#6ee7b7",
+                            marginTop: 2,
+                          }}
+                        >
+                          {c.hex}
+                        </div>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                {analysis.typography.length > 0 && (
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>🔤 字体排版比例</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {analysis.typography.map((t, idx) => (
+                        <div
+                          key={idx}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            fontSize: 12,
+                            padding: "7px 10px",
+                            borderRadius: 9,
+                            background: "rgba(255,255,255,0.03)",
+                            border: "1px solid var(--obs-border)",
+                          }}
+                        >
+                          <span>{t.role}</span>
+                          <span style={{ fontFamily: "monospace", color: "var(--obs-muted)" }}>
+                            {t.size} · w{t.weight}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {analysis.effects.length > 0 && (
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>✨ 渐变 / 光效 CSS</div>
+                    {analysis.effects.map((ef, idx) => (
+                      <div
+                        key={idx}
+                        onClick={() => copyText(ef.css, ef.name)}
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: 9,
+                          background: "#09090b",
+                          border: "1px solid var(--obs-border)",
+                          fontSize: 11.5,
+                          marginBottom: 6,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <div style={{ color: "#6ee7b7", fontWeight: 600, marginBottom: 3 }}>{ef.name}</div>
+                        <code style={{ color: "var(--obs-muted)", wordBreak: "break-all" }}>{ef.css}</code>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 右侧：实时沙箱渲染预览 + HTML/React 源码检查 */}
+        <section className="glass-panel wb-right-col">
+          <div className="preview-toolbar">
+            <div className="wb-tabs">
+              <button
+                className={`wb-tab ${rightTab === "render" ? "active" : ""}`}
+                onClick={() => setRightTab("render")}
+              >
+                ✦ 实时渲染预览
+              </button>
+              <button
+                className={`wb-tab ${rightTab === "html" ? "active" : ""}`}
+                onClick={() => setRightTab("html")}
+              >
+                HTML + Tailwind
+              </button>
+              <button
+                className={`wb-tab ${rightTab === "react" ? "active" : ""}`}
+                onClick={() => setRightTab("react")}
+              >
+                React + TS
+              </button>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              {rightTab === "render" && (
+                <div className="wb-tabs">
+                  <button
+                    className={`wb-tab ${viewport === "desktop" ? "active" : ""}`}
+                    onClick={() => setViewport("desktop")}
+                  >
+                    桌面
+                  </button>
+                  <button
+                    className={`wb-tab ${viewport === "tablet" ? "active" : ""}`}
+                    onClick={() => setViewport("tablet")}
+                  >
+                    平板
+                  </button>
+                  <button
+                    className={`wb-tab ${viewport === "mobile" ? "active" : ""}`}
+                    onClick={() => setViewport("mobile")}
+                  >
+                    手机
+                  </button>
+                </div>
+              )}
+
+              <button className="wb-pill-btn" onClick={openInNewWindow}>
+                新窗口预览
+              </button>
+              <button
+                className="wb-pill-btn active"
+                onClick={() =>
+                  copyText(
+                    rightTab === "react" ? analysis.reactCode : analysis.htmlPreview,
+                    rightTab === "react" ? "React 组件代码" : "HTML + Tailwind 代码"
+                  )
+                }
+              >
+                复制代码
+              </button>
+            </div>
+          </div>
+
+          {rightTab === "render" ? (
+            <div className="preview-viewport">
+              <iframe
+                title="UI 实时沙箱渲染"
+                className="preview-frame"
+                style={{ width: iframeWidth }}
+                sandbox="allow-scripts"
+                srcDoc={iframeSrcDoc}
+              />
+            </div>
+          ) : (
+            <pre className="code-block">
+              <code>{rightTab === "react" ? analysis.reactCode : analysis.htmlPreview}</code>
+            </pre>
+          )}
+        </section>
+      </main>
+
+      <StatusModal
+        open={statusOpen}
+        onClose={() => setStatusOpen(false)}
+        rows={envRows}
+        missing={missingEnv}
+        activeModel={metaInfo.model}
+        llmBaseUrl={llmBaseUrl}
+      />
+    </div>
+  );
+}

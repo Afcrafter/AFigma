@@ -56,7 +56,7 @@ export interface DesignTokenColor {
   note?: string;
 }
 
-/** 大模型设计分析结果。 */
+/** 大模型设计分析结果（企微简版）。 */
 export interface AnalysisResult {
   interfaceLevels: string;
   primaryColors: string[];
@@ -64,15 +64,61 @@ export interface AnalysisResult {
   suggestions: string[];
   tailwindSnippet: string;
   reactSnippet: string;
-  /** 截图分析：组件类型（如 手风琴折叠面板 Accordion） */
   componentType?: string;
-  /** 截图分析：结构与组件规范（容器/间距/交互，多行） */
   structure?: string;
-  /** 截图分析：Design Tokens（配色 + 语义说明） */
   colors?: DesignTokenColor[];
-  /** 截图分析：核心 Tailwind className（一行） */
   tailwindCore?: string;
 }
+
+/** Web 工作台深度视觉分析与实时渲染数据结构。 */
+export interface WorkbenchColorToken {
+  name: string;
+  hex: string;
+  role: string;
+  usage: string;
+}
+
+export interface WorkbenchTypographyToken {
+  role: string;
+  font: string;
+  size: string;
+  weight: string;
+}
+
+export interface WorkbenchSpacingToken {
+  token: string;
+  value: string;
+  usage: string;
+}
+
+export interface WorkbenchEffectToken {
+  name: string;
+  css: string;
+}
+
+export interface WorkbenchSuggestion {
+  priority: "high" | "medium" | "low";
+  title: string;
+  detail: string;
+}
+
+export interface WorkbenchAnalysis {
+  title: string;
+  componentType: string;
+  aestheticStyle: string;
+  summary: string;
+  usabilityScore: number;
+  interfaceLevels: string[];
+  colors: WorkbenchColorToken[];
+  typography: WorkbenchTypographyToken[];
+  spacingAndRadii: WorkbenchSpacingToken[];
+  effects: WorkbenchEffectToken[];
+  suggestions: WorkbenchSuggestion[];
+  htmlPreview: string;
+  reactCode: string;
+}
+
+export type AnalyzeFocusMode = "faithful" | "tokens" | "redesign";
 
 /** 企微应用消息发送结果。 */
 export interface WechatSendResult {
