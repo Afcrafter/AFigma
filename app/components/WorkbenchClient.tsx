@@ -78,6 +78,7 @@ export default function WorkbenchClient() {
   const [llmBaseUrl, setLlmBaseUrl] = useState<string>("https://api.deepseek.com/v1");
   const [hasAccessPin, setHasAccessPin] = useState<boolean>(false);
   const [runtimeName, setRuntimeName] = useState<string>("cloudflare-workers");
+  const [healthLoaded, setHealthLoaded] = useState<boolean>(false);
 
   const [imageDataUrl, setImageDataUrl] = useState<string>("");
   const [figmaUrl, setFigmaUrl] = useState<string>("");
@@ -141,9 +142,10 @@ export default function WorkbenchClient() {
         if (data.llmBaseUrl) setLlmBaseUrl(data.llmBaseUrl);
         if (data.runtime) setRuntimeName(data.runtime);
         setHasAccessPin(Boolean(data.hasAccessPin));
+        setHealthLoaded(true);
       })
       .catch(() => {
-        // 静默忽略，仅影响右上角状态弹窗详情
+        setHealthLoaded(true);
       });
     return () => {
       cancelled = true;
@@ -290,13 +292,17 @@ export default function WorkbenchClient() {
           </button>
 
           <button
-            className={`wb-pill-btn ${!missingEnv.some((m) => m.startsWith("LLM_")) ? "active" : ""}`}
+            className={`wb-pill-btn ${
+              healthLoaded && !missingEnv.some((m) => m.startsWith("LLM_")) ? "active" : ""
+            }`}
             onClick={() => setStatusOpen(true)}
           >
             <span>
-              {!missingEnv.some((m) => m.startsWith("LLM_"))
-                ? "● CF Workers 已就绪"
-                : "⚙ 系统状态"}
+              {!healthLoaded
+                ? "⚙ 检测状态..."
+                : !missingEnv.some((m) => m.startsWith("LLM_"))
+                  ? "● CF Workers 已就绪"
+                  : "⚙ 系统状态"}
             </span>
           </button>
         </div>
@@ -312,10 +318,10 @@ export default function WorkbenchClient() {
             padding: "8px 16px",
             borderRadius: 9999,
             fontSize: 12.5,
-            background: "rgba(10, 22, 18, 0.92)",
+            background: "rgba(9, 17, 28, 0.92)",
             backdropFilter: "blur(14px)",
-            border: "1px solid rgba(52,211,153,0.45)",
-            color: "#a7f3d0",
+            border: "1px solid var(--obs-accent-border)",
+            color: "var(--obs-accent-soft)",
             boxShadow: "0 14px 36px rgba(0,0,0,0.55)",
           }}
         >
@@ -460,12 +466,15 @@ export default function WorkbenchClient() {
               </div>
 
               <button
-                className="studio-gradient-fill"
-                style={{ padding: "9px 18px", borderRadius: 11, fontSize: 13 }}
+                className="studio-gradient-fill sug-btn"
+                style={{ padding: "9px 18px", borderRadius: 12, fontSize: 13 }}
                 disabled={loading}
                 onClick={() => void runAnalyze(imageDataUrl ? "image" : "figma")}
               >
-                {loading ? "✦ 视觉解析渲染中..." : "✦ 开始解析与渲染"}
+                <span className="sug-streak" aria-hidden="true" />
+                <span style={{ position: "relative", zIndex: 1 }}>
+                  {loading ? "✦ 视觉解析渲染中..." : "✦ 开始解析与渲染"}
+                </span>
               </button>
             </div>
 
@@ -529,7 +538,7 @@ export default function WorkbenchClient() {
                 >
                   <div>
                     <div style={{ fontSize: 16, fontWeight: 600 }}>{analysis.title}</div>
-                    <div style={{ fontSize: 12, color: "#6ee7b7", marginTop: 3 }}>
+                    <div style={{ fontSize: 12, color: "var(--obs-accent-text)", marginTop: 3 }}>
                       {analysis.componentType} · {analysis.aestheticStyle}
                     </div>
                   </div>
@@ -538,11 +547,11 @@ export default function WorkbenchClient() {
                     style={{
                       padding: "6px 12px",
                       borderRadius: 12,
-                      background: "rgba(16,185,129,0.14)",
-                      border: "1px solid rgba(52,211,153,0.35)",
+                      background: "var(--obs-accent-bg)",
+                      border: "1px solid var(--obs-accent-border)",
                       fontWeight: 700,
                       fontSize: 16,
-                      color: "#6ee7b7",
+                      color: "var(--obs-accent-text)",
                       whiteSpace: "nowrap",
                     }}
                   >
@@ -603,8 +612,9 @@ export default function WorkbenchClient() {
                                 background:
                                   s.priority === "high"
                                     ? "rgba(244,63,94,0.2)"
-                                    : "rgba(16,185,129,0.18)",
-                                color: s.priority === "high" ? "#fda4af" : "#6ee7b7",
+                                    : "var(--obs-accent-bg)",
+                                color:
+                                  s.priority === "high" ? "#fda4af" : "var(--obs-accent-text)",
                               }}
                             >
                               {s.priority.toUpperCase()}
@@ -651,7 +661,7 @@ export default function WorkbenchClient() {
                           style={{
                             fontSize: 11,
                             fontFamily: "monospace",
-                            color: "#6ee7b7",
+                            color: "var(--obs-accent-text)",
                             marginTop: 2,
                           }}
                         >
@@ -706,7 +716,7 @@ export default function WorkbenchClient() {
                           cursor: "pointer",
                         }}
                       >
-                        <div style={{ color: "#6ee7b7", fontWeight: 600, marginBottom: 3 }}>{ef.name}</div>
+                        <div style={{ color: "var(--obs-accent-text)", fontWeight: 600, marginBottom: 3 }}>{ef.name}</div>
                         <code style={{ color: "var(--obs-muted)", wordBreak: "break-all" }}>{ef.css}</code>
                       </div>
                     ))}
@@ -719,6 +729,7 @@ export default function WorkbenchClient() {
 
         {/* 右侧：实时沙箱渲染预览 + HTML/React 源码检查 */}
         <section className="glass-panel wb-right-col">
+          <div className="bento-wash-glow" aria-hidden="true" />
           <div className="preview-toolbar">
             <div className="wb-tabs">
               <button

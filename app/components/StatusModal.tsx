@@ -60,8 +60,8 @@ export default function StatusModal({
               系统环境与 Cloudflare Workers 状态
             </h2>
             <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--obs-muted)" }}>
-              运行时：<code style={{ color: "#6ee7b7" }}>{runtime}</code> · 主模型：
-              <code style={{ color: "#6ee7b7" }}>{activeModel}</code> · 端点：
+              运行时：<code style={{ color: "var(--obs-accent-text)" }}>{runtime}</code> · 主模型：
+              <code style={{ color: "var(--obs-accent-text)" }}>{activeModel}</code> · 端点：
               <code>{llmBaseUrl || "未配置"}</code>
             </p>
           </div>
@@ -75,8 +75,8 @@ export default function StatusModal({
             padding: "12px 14px",
             borderRadius: 12,
             marginBottom: 16,
-            border: `1px solid ${llmReady ? "rgba(52,211,153,0.35)" : "rgba(251,191,36,0.35)"}`,
-            background: llmReady ? "rgba(16,185,129,0.12)" : "rgba(245,158,11,0.10)",
+            border: `1px solid ${llmReady ? "var(--obs-accent-border)" : "rgba(251,191,36,0.35)"}`,
+            background: llmReady ? "var(--obs-accent-bg)" : "rgba(245,158,11,0.10)",
             fontSize: 13,
           }}
         >
@@ -156,7 +156,7 @@ export default function StatusModal({
             <button className="wb-pill-btn" onClick={runHealthCheck} disabled={checking}>
               {checking ? "检测中..." : "检测 /api/health"}
             </button>
-            {healthResult && <code style={{ color: "#6ee7b7" }}>{healthResult}</code>}
+            {healthResult && <code style={{ color: "var(--obs-accent-text)" }}>{healthResult}</code>}
           </div>
         </div>
       </div>
