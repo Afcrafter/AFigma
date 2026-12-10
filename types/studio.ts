@@ -1,21 +1,36 @@
 /**
- * 企业微信消息与设计分析的共享类型定义。
+ * AFigma UI Studio 共享类型定义（Cloudflare Workers + Next.js Static Export）。
  */
 
-/** 归一化后的企微消息（XML/JSON 回调统一映射到该结构）。 */
-export interface NormalizedWechatMessage {
-  msgId: string;
-  toUserName: string;
-  fromUserName: string;
-  msgType: string; // text / event / image / ...
-  content: string; // 文本内容（text 消息）
-  createTime?: string;
-  event?: string; // 事件类型（msgType === "event" 时）
-  /** 图片消息：图片 URL（PicUrl） */
-  picUrl?: string;
-  /** 图片消息：临时素材 media_id */
-  mediaId?: string;
-  raw: string; // 明文原文（供调试）
+export type RuntimeEnvMap = {
+  LLM_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  LLM_BASE_URL?: string;
+  LLM_MODEL?: string;
+  OPENROUTER_MODEL?: string;
+  LLM_FALLBACK_MODELS?: string;
+  FIGMA_ACCESS_TOKEN?: string;
+  FIGMA_API_BASE_URL?: string;
+  ACCESS_PIN?: string;
+  [key: string]: unknown;
+};
+
+export interface EnvStatusRow {
+  key: string;
+  value: string;
+  ok: boolean;
+}
+
+export interface HealthStatusPayload {
+  ok: boolean;
+  ts: number;
+  runtime: string;
+  envRows: EnvStatusRow[];
+  missing: string[];
+  activeModel: string;
+  llmBaseUrl: string;
+  hasAccessPin: boolean;
+  figmaReady: boolean;
 }
 
 /** Figma 链接解析结果。 */
@@ -47,27 +62,6 @@ export interface FigmaExport {
   nodeId: string;
   imageUrl: string;
   format: "png" | "svg";
-}
-
-/** Design Token 配色项。 */
-export interface DesignTokenColor {
-  name: string;
-  value: string;
-  note?: string;
-}
-
-/** 大模型设计分析结果（企微简版）。 */
-export interface AnalysisResult {
-  interfaceLevels: string;
-  primaryColors: string[];
-  usabilityScore: number; // 0-10
-  suggestions: string[];
-  tailwindSnippet: string;
-  reactSnippet: string;
-  componentType?: string;
-  structure?: string;
-  colors?: DesignTokenColor[];
-  tailwindCore?: string;
 }
 
 /** Web 工作台深度视觉分析与实时渲染数据结构。 */
@@ -119,11 +113,3 @@ export interface WorkbenchAnalysis {
 }
 
 export type AnalyzeFocusMode = "faithful" | "tokens" | "redesign";
-
-/** 企微应用消息发送结果。 */
-export interface WechatSendResult {
-  errcode: number;
-  errmsg: string;
-  invaliduser?: string;
-  msgid?: string;
-}

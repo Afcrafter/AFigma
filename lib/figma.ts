@@ -1,20 +1,15 @@
 /**
- * Figma 链接解析 + REST API 客户端。
+ * Figma 链接解析 + REST API 客户端（Cloudflare Workers 原生 Fetch 版）。
  * 统一使用 X-Figma-Token 请求头，包含 429 退避重试与错误归类。
  */
-import { env } from "./env";
+import { readEnvConfig } from "./env";
 import type {
   FigmaDesignTokens,
   FigmaExport,
   FigmaLink,
   FigmaNodeInfo,
-} from "../types/wechat";
-
-/**
- * Figma API 基址（代理 Base URL）：通过 FIGMA_API_BASE_URL 可指向 VPS 独立 IP 反代，
- * 破除 Vercel 共享出口 IP 的频控限制；默认回退官方域名。
- */
-const FIGMA_BASE_URL = (process.env.FIGMA_API_BASE_URL || "https://api.figma.com").replace(/\/+$/, "");
+  RuntimeEnvMap,
+} from "../types/studio";
 
 /* ============ 链接解析 ============ */
 
@@ -89,10 +84,10 @@ const RETRY_MAX_SEC = 10;
 const FIGMA_TIMEOUT_MS = 45_000;
 
 /** 标准请求头：Token / UA / Accept。 */
-function figmaHeaders(): Record<string, string> {
+function figmaHeaders(accessToken: string): Record<string, string> {
   return {
-    "X-Figma-Token": env.figma.accessToken,
-    "User-Agent": "FigmaWecomBot/1.0 (Node.js/Next.js)",
+    "X-Figma-Token": accessToken,
+    "User-Agent": "AFigmaStudio/2.0 (Cloudflare-Workers)",
     Accept: "application/json",
   };
 }
@@ -100,15 +95,16 @@ function figmaHeaders(): Record<string, string> {
 /**
  * 带 429 退避重试（最多 2 次）的 Figma 请求：
  *  - Retry-After 超过 10s：不再重试，直接抛 FigmaRateLimitError 快速失败
- *  - 等待阶梯：2s → 4s（base * 2^attempt），累计最多 6s，杜绝 Vercel 挂起
+ *  - 等待阶梯：2s → 4s（base * 2^attempt）
  *  - 每次请求带 AbortSignal 超时，避免挂起
  */
-async function figmaFetch(path: string, ctx: string): Promise<any> {
-  const url = `${FIGMA_BASE_URL}/v1${path}`;
+async function figmaFetch(path: string, ctx: string, rawEnv?: RuntimeEnvMap): Promise<any> {
+  const cfg = readEnvConfig(rawEnv);
+  const url = `${cfg.figma.apiBaseUrl}/v1${path}`;
   console.log("[figma] 发起请求:", url);
   for (let attempt = 0; attempt <= MAX_429_RETRIES; attempt++) {
     const res = await fetch(url, {
-      headers: figmaHeaders(),
+      headers: figmaHeaders(cfg.figma.accessToken),
       signal: AbortSignal.timeout(FIGMA_TIMEOUT_MS),
     });
     if (res.status === 429) {
@@ -200,7 +196,8 @@ function collectStyle(node: any, acc: { fills: string[]; fonts: string[] }): voi
 /** 获取指定节点的元数据（名称、尺寸、颜色、字体、子节点数）。 */
 export async function getNodeMetadata(
   fileKey: string,
-  nodeId: string
+  nodeId: string,
+  rawEnv?: RuntimeEnvMap
 ): Promise<FigmaNodeInfo> {
   const cacheKey = `metadata:${fileKey}:${nodeId}`;
   const cached = metadataCache.get(cacheKey);
@@ -208,7 +205,8 @@ export async function getNodeMetadata(
 
   const data = await figmaFetch(
     `/files/${fileKey}/nodes?ids=${encodeURIComponent(nodeId)}`,
-    `file=${fileKey} node=${nodeId}`
+    `file=${fileKey} node=${nodeId}`,
+    rawEnv
   );
   const nodeEntry = data?.nodes?.[nodeId];
   const doc = nodeEntry?.document;
@@ -232,14 +230,18 @@ export async function getNodeMetadata(
 }
 
 /** 获取文件 Design Tokens（颜色 / 排版变量），按 fileKey 走 TTL 缓存。 */
-export async function getDesignTokens(fileKey: string): Promise<FigmaDesignTokens> {
+export async function getDesignTokens(
+  fileKey: string,
+  rawEnv?: RuntimeEnvMap
+): Promise<FigmaDesignTokens> {
   const cacheKey = `tokens:${fileKey}`;
   const cached = tokensCache.get(cacheKey);
   if (cached) return cached;
 
   const data = await figmaFetch(
     `/files/${fileKey}/variables/local`,
-    `variables file=${fileKey}`
+    `variables file=${fileKey}`,
+    rawEnv
   );
   const variables = data?.meta?.variables ?? {};
   const colors: FigmaDesignTokens["colors"] = [];
@@ -262,13 +264,17 @@ export async function getDesignTokens(fileKey: string): Promise<FigmaDesignToken
 }
 
 /** 导出节点高清 PNG（scale=2）。返回图片 URL（签名约 30 分钟有效）。 */
-export async function exportImage(fileKey: string, nodeId: string): Promise<FigmaExport> {
+export async function exportImage(
+  fileKey: string,
+  nodeId: string,
+  rawEnv?: RuntimeEnvMap
+): Promise<FigmaExport> {
   const cacheKey = `export:${fileKey}:${nodeId}`;
   const cached = exportCache.get(cacheKey);
   if (cached) return cached;
 
   const q = `ids=${encodeURIComponent(nodeId)}&format=png&scale=2`;
-  const data = await figmaFetch(`/images/${fileKey}?${q}`, `export node=${nodeId}`);
+  const data = await figmaFetch(`/images/${fileKey}?${q}`, `export node=${nodeId}`, rawEnv);
   const url = data?.images?.[nodeId];
   if (!url) throw new Error(`Figma 切图导出失败（未返回图片 URL）：${nodeId}`);
   const result: FigmaExport = { nodeId, imageUrl: url, format: "png" };
@@ -282,10 +288,11 @@ export async function exportImage(fileKey: string, nodeId: string): Promise<Figm
  */
 export async function resolveTargetNodeId(
   fileKey: string,
-  nodeId?: string
+  nodeId?: string,
+  rawEnv?: RuntimeEnvMap
 ): Promise<{ fileKey: string; nodeId: string }> {
   if (nodeId) return { fileKey, nodeId };
-  const data = await figmaFetch(`/files/${fileKey}?depth=1`, `file=${fileKey}`);
+  const data = await figmaFetch(`/files/${fileKey}?depth=1`, `file=${fileKey}`, rawEnv);
   const doc = data?.document;
   const canvas = doc?.children?.[0];
   const frame = canvas?.children?.[0];

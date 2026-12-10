@@ -1,15 +1,37 @@
 /**
- * 环境变量读取、模型别名归一与校验。
- * 不在模块顶层 throw（避免 `next build` 因缺 .env 而失败）。
+ * Cloudflare Workers / Node 运行时环境变量解析、模型别名归一与脱敏状态输出。
+ * 所有读取均基于传入的 env binding（缺失时安全回退 process.env），不在模块顶层缓存密钥。
  */
+import type { EnvStatusRow, RuntimeEnvMap } from "../types/studio";
 
-const WECHAT_DEFAULT_API_BASE = "https://qyapi.weixin.qq.com";
-const AES_KEY_LEN = 43;
+export interface ResolvedEnvConfig {
+  figma: {
+    accessToken: string;
+    apiBaseUrl: string;
+  };
+  llm: {
+    apiKey: string;
+    baseURL: string;
+    rawModel: string;
+    model: string;
+    fallbackModels: string[];
+  };
+  accessPin: string;
+}
 
-function normalizeLlmBaseUrl(rawUrl: string, hasOpenRouterKey: boolean): string {
+function pickStr(rawEnv: RuntimeEnvMap | undefined, key: string): string {
+  const fromArg = rawEnv?.[key];
+  if (typeof fromArg === "string") return fromArg;
+  if (typeof process !== "undefined" && process.env && typeof process.env[key] === "string") {
+    return process.env[key] as string;
+  }
+  return "";
+}
+
+export function normalizeLlmBaseUrl(rawUrl: string, hasOpenRouterKey: boolean): string {
   const trimmed = (rawUrl || "").trim().replace(/\/+$/, "");
   if (!trimmed) {
-    return hasOpenRouterKey ? "https://openrouter.ai/api/v1" : "";
+    return hasOpenRouterKey ? "https://openrouter.ai/api/v1" : "https://api.deepseek.com/v1";
   }
   if (/^https:\/\/api\.deepseek\.com$/i.test(trimmed)) {
     return "https://api.deepseek.com/v1";
@@ -33,8 +55,12 @@ export function resolveLlmModel(rawModel: string, baseURL: string): string {
   return m;
 }
 
-function buildFallbackModels(primaryModel: string, baseURL: string): string[] {
-  const explicit = (process.env.LLM_FALLBACK_MODELS || "")
+function buildFallbackModels(
+  rawFallback: string,
+  primaryModel: string,
+  baseURL: string
+): string[] {
+  const explicit = (rawFallback || "")
     .split(",")
     .map((s) => resolveLlmModel(s, baseURL))
     .filter(Boolean);
@@ -47,83 +73,93 @@ function buildFallbackModels(primaryModel: string, baseURL: string): string[] {
   return [];
 }
 
-const rawOpenRouterKey = process.env.OPENROUTER_API_KEY ?? "";
-const rawLlmKey = process.env.LLM_API_KEY ?? "";
-const resolvedLlmBaseUrl = normalizeLlmBaseUrl(
-  process.env.LLM_BASE_URL ?? "",
-  Boolean(rawOpenRouterKey)
-);
-const rawModel =
-  process.env.OPENROUTER_MODEL ||
-  process.env.LLM_MODEL ||
-  (resolvedLlmBaseUrl.includes("deepseek.com")
-    ? "deepseek-flash"
-    : "qwen/qwen-2.5-vl-72b-instruct");
+/** 从 Cloudflare Env 绑定或本地 .dev.vars 解析全量配置。 */
+export function readEnvConfig(rawEnv?: RuntimeEnvMap): ResolvedEnvConfig {
+  const rawOpenRouterKey = pickStr(rawEnv, "OPENROUTER_API_KEY");
+  const rawLlmKey = pickStr(rawEnv, "LLM_API_KEY");
+  const resolvedLlmBaseUrl = normalizeLlmBaseUrl(
+    pickStr(rawEnv, "LLM_BASE_URL"),
+    Boolean(rawOpenRouterKey)
+  );
+  const rawModel =
+    pickStr(rawEnv, "OPENROUTER_MODEL") ||
+    pickStr(rawEnv, "LLM_MODEL") ||
+    (resolvedLlmBaseUrl.includes("deepseek.com")
+      ? "deepseek-flash"
+      : "qwen/qwen-2.5-vl-72b-instruct");
+  const resolvedPrimaryModel = resolveLlmModel(rawModel, resolvedLlmBaseUrl);
 
-const resolvedPrimaryModel = resolveLlmModel(rawModel, resolvedLlmBaseUrl);
+  return {
+    figma: {
+      accessToken: pickStr(rawEnv, "FIGMA_ACCESS_TOKEN"),
+      apiBaseUrl: (pickStr(rawEnv, "FIGMA_API_BASE_URL") || "https://api.figma.com").replace(
+        /\/+$/,
+        ""
+      ),
+    },
+    llm: {
+      apiKey: rawLlmKey || rawOpenRouterKey || "",
+      baseURL: resolvedLlmBaseUrl,
+      rawModel,
+      model: resolvedPrimaryModel,
+      fallbackModels: buildFallbackModels(
+        pickStr(rawEnv, "LLM_FALLBACK_MODELS"),
+        resolvedPrimaryModel,
+        resolvedLlmBaseUrl
+      ),
+    },
+    accessPin: pickStr(rawEnv, "ACCESS_PIN"),
+  };
+}
 
-export const env = {
-  wechat: {
-    corpid: process.env.WECHAT_CORP_ID || process.env.WECHAT_CORPID || "",
-    agentId: process.env.WECHAT_AGENT_ID ?? "",
-    secret: process.env.WECHAT_SECRET ?? "",
-    token: process.env.WECHAT_TOKEN ?? "",
-    encodingAESKey: process.env.WECHAT_ENCODING_AES_KEY ?? "",
-    apiBaseUrl: process.env.WECHAT_API_BASE_URL || WECHAT_DEFAULT_API_BASE,
-  },
-  figma: {
-    accessToken: process.env.FIGMA_ACCESS_TOKEN ?? "",
-    apiBaseUrl: process.env.FIGMA_API_BASE_URL || "https://api.figma.com",
-  },
-  llm: {
-    apiKey: rawLlmKey || rawOpenRouterKey || "",
-    baseURL: resolvedLlmBaseUrl,
-    rawModel,
-    model: resolvedPrimaryModel,
-    fallbackModels: buildFallbackModels(resolvedPrimaryModel, resolvedLlmBaseUrl),
-  },
-  accessPin: process.env.ACCESS_PIN ?? "",
-};
-
-/** 返回缺失的企微+Figma+LLM全量环境变量名列表（供系统状态面板展示）。 */
-export function missingEnvVars(): string[] {
+export function missingEnvVars(cfg: ResolvedEnvConfig): string[] {
   const missing: string[] = [];
-  if (!env.wechat.corpid) missing.push("WECHAT_CORP_ID");
-  if (!env.wechat.agentId) missing.push("WECHAT_AGENT_ID");
-  if (!env.wechat.secret) missing.push("WECHAT_SECRET");
-  if (!env.wechat.token) missing.push("WECHAT_TOKEN");
-  if (!env.wechat.encodingAESKey) missing.push("WECHAT_ENCODING_AES_KEY");
-  if (!env.figma.accessToken) missing.push("FIGMA_ACCESS_TOKEN");
-  if (!env.llm.apiKey) missing.push("LLM_API_KEY / OPENROUTER_API_KEY");
-  if (!env.llm.baseURL) missing.push("LLM_BASE_URL");
-  if (!env.llm.model) missing.push("LLM_MODEL");
+  if (!cfg.llm.apiKey) missing.push("LLM_API_KEY");
+  if (!cfg.llm.baseURL) missing.push("LLM_BASE_URL");
+  if (!cfg.llm.model) missing.push("LLM_MODEL");
+  if (!cfg.figma.accessToken) missing.push("FIGMA_ACCESS_TOKEN (可选)");
   return missing;
 }
 
-/** 仅校验 LLM 必备变量（Web 截图工作台无需企微变量即可直接运行）。 */
-export function assertLlmEnv(): void {
+/** 仅校验核心视觉模型变量；Figma Token 缺失仍可使用纯截图分析模式。 */
+export function assertLlmEnv(cfg: ResolvedEnvConfig): void {
   const missing: string[] = [];
-  if (!env.llm.apiKey) missing.push("LLM_API_KEY / OPENROUTER_API_KEY");
-  if (!env.llm.baseURL) missing.push("LLM_BASE_URL");
-  if (!env.llm.model) missing.push("LLM_MODEL");
+  if (!cfg.llm.apiKey) missing.push("LLM_API_KEY / OPENROUTER_API_KEY");
+  if (!cfg.llm.baseURL) missing.push("LLM_BASE_URL");
+  if (!cfg.llm.model) missing.push("LLM_MODEL");
   if (missing.length > 0) {
     throw new Error(`LLM 环境变量未配置完整：${missing.join(", ")}`);
   }
 }
 
-/** 校验企微回调与全链路所需环境变量。 */
-export function assertEnv(): void {
-  const errors: string[] = [];
-  const missing = missingEnvVars();
-  if (missing.length > 0) {
-    errors.push(`缺少环境变量: ${missing.join(", ")}`);
-  }
-  if (env.wechat.encodingAESKey && env.wechat.encodingAESKey.length !== AES_KEY_LEN) {
-    errors.push(
-      `WECHAT_ENCODING_AES_KEY 长度必须为 ${AES_KEY_LEN} 位（当前 ${env.wechat.encodingAESKey.length} 位），请勿误填回调 Token`
-    );
-  }
-  if (errors.length > 0) {
-    throw new Error(errors.join("；") + "。请检查 Vercel 环境变量或 .env.local");
-  }
+function maskSecret(v: string): string {
+  if (!v) return "";
+  if (v.length <= 6) return "***";
+  return `${v.slice(0, 3)}****${v.slice(-3)}`;
+}
+
+export function buildEnvStatusRows(cfg: ResolvedEnvConfig): EnvStatusRow[] {
+  return [
+    { key: "LLM_API_KEY", value: maskSecret(cfg.llm.apiKey), ok: Boolean(cfg.llm.apiKey) },
+    { key: "LLM_BASE_URL", value: cfg.llm.baseURL, ok: Boolean(cfg.llm.baseURL) },
+    {
+      key: "LLM_MODEL",
+      value:
+        cfg.llm.rawModel && cfg.llm.rawModel !== cfg.llm.model
+          ? `${cfg.llm.rawModel} → ${cfg.llm.model}`
+          : cfg.llm.model,
+      ok: Boolean(cfg.llm.model),
+    },
+    {
+      key: "FIGMA_ACCESS_TOKEN",
+      value: maskSecret(cfg.figma.accessToken) || "未配置（截图模式免配置）",
+      ok: Boolean(cfg.figma.accessToken),
+    },
+    { key: "FIGMA_API_BASE_URL", value: cfg.figma.apiBaseUrl, ok: true },
+    {
+      key: "ACCESS_PIN",
+      value: cfg.accessPin ? "已开启访问口令保护" : "未设置（公开访问）",
+      ok: true,
+    },
+  ];
 }

@@ -1,11 +1,11 @@
 /**
- * Web 工作台实时 UI 视觉解析与渲染代码生成接口。
- * POST /api/analyze
- *  - mode="image": 直接接收 Base64 Data URL 截图进行分析（绕过 Figma 限流）
- *  - mode="figma": 解析 Figma 链接 → 导出节点信息/Token/高清图 → 分析
+ * AFigma Studio Cloudflare Worker 入口：
+ *  - GET  /api/health  返回脱敏配置状态、主模型映射与运行健康状况
+ *  - POST /api/analyze 接收画板截图（Base64）或 Figma 链接进行双路并发视觉解析与渲染代码生成
+ *  - 其他路径交由 Cloudflare Workers Static Assets (`./out`) 处理
  */
-import { env } from "../../../lib/env";
-import { analyzeUiForWorkbench } from "../../../lib/ai";
+import { analyzeUiForWorkbench } from "../lib/ai";
+import { buildEnvStatusRows, missingEnvVars, readEnvConfig } from "../lib/env";
 import {
   exportImage,
   FigmaRateLimitError,
@@ -13,11 +13,16 @@ import {
   getNodeMetadata,
   parseFigmaUrl,
   resolveTargetNodeId,
-} from "../../../lib/figma";
-import type { AnalyzeFocusMode } from "../../../types/wechat";
+} from "../lib/figma";
+import type {
+  AnalyzeFocusMode,
+  HealthStatusPayload,
+  RuntimeEnvMap,
+} from "../types/studio";
 
-export const runtime = "nodejs";
-export const maxDuration = 120;
+export interface WorkerEnv extends RuntimeEnvMap {
+  ASSETS: Fetcher;
+}
 
 interface AnalyzeRequestBody {
   mode?: "image" | "figma";
@@ -28,8 +33,26 @@ interface AnalyzeRequestBody {
   pin?: string;
 }
 
-export async function POST(req: Request): Promise<Response> {
+function handleHealth(env: WorkerEnv): Response {
+  const cfg = readEnvConfig(env);
+  const payload: HealthStatusPayload = {
+    ok: true,
+    ts: Date.now(),
+    runtime: "cloudflare-workers",
+    envRows: buildEnvStatusRows(cfg),
+    missing: missingEnvVars(cfg),
+    activeModel: cfg.llm.model,
+    llmBaseUrl: cfg.llm.baseURL,
+    hasAccessPin: Boolean(cfg.accessPin),
+    figmaReady: Boolean(cfg.figma.accessToken),
+  };
+  return Response.json(payload);
+}
+
+async function handleAnalyze(req: Request, env: WorkerEnv): Promise<Response> {
   const startedAt = Date.now();
+  const cfg = readEnvConfig(env);
+
   let body: AnalyzeRequestBody;
   try {
     body = (await req.json()) as AnalyzeRequestBody;
@@ -37,7 +60,7 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ ok: false, error: "请求体必须为 JSON" }, { status: 400 });
   }
 
-  if (env.accessPin && body.pin !== env.accessPin) {
+  if (cfg.accessPin && body.pin !== cfg.accessPin) {
     return Response.json(
       { ok: false, code: "PIN_REQUIRED", error: "访问口令不正确或未填写" },
       { status: 401 }
@@ -62,6 +85,7 @@ export async function POST(req: Request): Promise<Response> {
         imageUrl: imageDataUrl,
         focus,
         modelOverride: body.modelOverride,
+        rawEnv: env,
       });
 
       return Response.json({
@@ -76,7 +100,6 @@ export async function POST(req: Request): Promise<Response> {
       });
     }
 
-    // mode === "figma"
     const rawUrl = (body.figmaUrl ?? "").trim();
     const link = parseFigmaUrl(rawUrl);
     if (!link) {
@@ -85,18 +108,18 @@ export async function POST(req: Request): Promise<Response> {
         { status: 400 }
       );
     }
-    if (!env.figma.accessToken) {
+    if (!cfg.figma.accessToken) {
       return Response.json(
         { ok: false, error: "尚未配置 FIGMA_ACCESS_TOKEN，请改用截图粘贴模式" },
         { status: 400 }
       );
     }
 
-    const target = await resolveTargetNodeId(link.fileKey, link.nodeId);
+    const target = await resolveTargetNodeId(link.fileKey, link.nodeId, env);
     const [exportRes, nodeInfo, tokens] = await Promise.all([
-      exportImage(target.fileKey, target.nodeId),
-      getNodeMetadata(target.fileKey, target.nodeId).catch(() => undefined),
-      getDesignTokens(target.fileKey).catch(() => undefined),
+      exportImage(target.fileKey, target.nodeId, env),
+      getNodeMetadata(target.fileKey, target.nodeId, env).catch(() => undefined),
+      getDesignTokens(target.fileKey, env).catch(() => undefined),
     ]);
 
     const { result, usedModel } = await analyzeUiForWorkbench({
@@ -105,6 +128,7 @@ export async function POST(req: Request): Promise<Response> {
       tokens,
       focus,
       modelOverride: body.modelOverride,
+      rawEnv: env,
     });
 
     return Response.json({
@@ -145,3 +169,20 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 }
+
+const workerHandler: ExportedHandler<WorkerEnv> = {
+  async fetch(request, env): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/api/health" && request.method === "GET") {
+      return handleHealth(env);
+    }
+    if (url.pathname === "/api/analyze" && request.method === "POST") {
+      return handleAnalyze(request, env);
+    }
+
+    return env.ASSETS.fetch(request);
+  },
+};
+
+export default workerHandler;

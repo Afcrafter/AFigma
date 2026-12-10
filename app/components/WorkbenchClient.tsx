@@ -1,17 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import StatusModal, { type EnvStatusRow } from "./StatusModal";
+import StatusModal from "./StatusModal";
 import { SAMPLE_WORKBENCH_ANALYSIS } from "../../lib/sample-analysis";
-import type { AnalyzeFocusMode, WorkbenchAnalysis } from "../../types/wechat";
-
-interface WorkbenchClientProps {
-  envRows: EnvStatusRow[];
-  missingEnv: string[];
-  activeModel: string;
-  llmBaseUrl: string;
-  hasAccessPin: boolean;
-}
+import type {
+  AnalyzeFocusMode,
+  EnvStatusRow,
+  HealthStatusPayload,
+  WorkbenchAnalysis,
+} from "../../types/studio";
 
 type LeftTab = "overview" | "tokens";
 type RightTab = "render" | "html" | "react";
@@ -19,7 +16,7 @@ type ViewportSize = "desktop" | "tablet" | "mobile";
 
 /**
  * 将用户粘贴/选择的图片压缩缩放至最长边 ≤ 1600px，
- * 确保 Vercel Serverless 请求体远低于 4.5MB 上限且视觉模型推理更快。
+ * 确保 Worker 请求体精简高效且视觉模型推理更快。
  */
 async function compressImageFile(file: File | Blob): Promise<string> {
   const rawUrl = await new Promise<string>((resolve, reject) => {
@@ -74,17 +71,18 @@ ${htmlPreview || '<div class="min-h-screen bg-[#0D0D0F] text-zinc-400 grid place
 </html>`;
 }
 
-export default function WorkbenchClient({
-  envRows,
-  missingEnv,
-  activeModel,
-  llmBaseUrl,
-  hasAccessPin,
-}: WorkbenchClientProps) {
+export default function WorkbenchClient() {
+  const [envRows, setEnvRows] = useState<EnvStatusRow[]>([]);
+  const [missingEnv, setMissingEnv] = useState<string[]>([]);
+  const [activeModel, setActiveModel] = useState<string>("deepseek-flash");
+  const [llmBaseUrl, setLlmBaseUrl] = useState<string>("https://api.deepseek.com/v1");
+  const [hasAccessPin, setHasAccessPin] = useState<boolean>(false);
+  const [runtimeName, setRuntimeName] = useState<string>("cloudflare-workers");
+
   const [imageDataUrl, setImageDataUrl] = useState<string>("");
   const [figmaUrl, setFigmaUrl] = useState<string>("");
   const [focus, setFocus] = useState<AnalyzeFocusMode>("faithful");
-  const [modelOverride, setModelOverride] = useState<string>(activeModel || "deepseek-flash");
+  const [modelOverride, setModelOverride] = useState<string>("deepseek-flash");
   const [pin, setPin] = useState<string>("");
 
   const [loading, setLoading] = useState(false);
@@ -95,7 +93,7 @@ export default function WorkbenchClient({
   const [analysis, setAnalysis] = useState<WorkbenchAnalysis>(SAMPLE_WORKBENCH_ANALYSIS);
   const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string>("");
   const [metaInfo, setMetaInfo] = useState<{ model: string; durationMs?: number; isSample?: boolean }>({
-    model: activeModel || "deepseek-flash",
+    model: "deepseek-flash",
     isSample: true,
   });
 
@@ -125,6 +123,32 @@ export default function WorkbenchClient({
     },
     [showToast]
   );
+
+  // 启动时读取 Worker 运行时状态与主模型映射
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/health")
+      .then((res) => (res.ok ? (res.json() as Promise<HealthStatusPayload>) : null))
+      .then((data) => {
+        if (!data || cancelled) return;
+        setEnvRows(data.envRows ?? []);
+        setMissingEnv(data.missing ?? []);
+        if (data.activeModel) {
+          setActiveModel(data.activeModel);
+          setModelOverride(data.activeModel);
+          setMetaInfo((prev) => (prev.isSample ? { ...prev, model: data.activeModel } : prev));
+        }
+        if (data.llmBaseUrl) setLlmBaseUrl(data.llmBaseUrl);
+        if (data.runtime) setRuntimeName(data.runtime);
+        setHasAccessPin(Boolean(data.hasAccessPin));
+      })
+      .catch(() => {
+        // 静默忽略，仅影响右上角状态弹窗详情
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 全局 Ctrl+V 粘贴截图支持
   useEffect(() => {
@@ -172,8 +196,14 @@ export default function WorkbenchClient({
           pin: pin || undefined,
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.ok) {
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        result?: WorkbenchAnalysis;
+        sourceImageUrl?: string;
+        meta?: { model?: string; durationMs?: number };
+      };
+      if (!res.ok || !json.ok || !json.result) {
         throw new Error(json.error || `请求失败 (${res.status})`);
       }
       setAnalysis(json.result);
@@ -260,10 +290,14 @@ export default function WorkbenchClient({
           </button>
 
           <button
-            className={`wb-pill-btn ${missingEnv.length === 0 ? "active" : ""}`}
+            className={`wb-pill-btn ${!missingEnv.some((m) => m.startsWith("LLM_")) ? "active" : ""}`}
             onClick={() => setStatusOpen(true)}
           >
-            <span>{missingEnv.length === 0 ? "● 企微网关已就绪" : "⚙ 系统状态"}</span>
+            <span>
+              {!missingEnv.some((m) => m.startsWith("LLM_"))
+                ? "● CF Workers 已就绪"
+                : "⚙ 系统状态"}
+            </span>
           </button>
         </div>
       </header>
@@ -771,8 +805,9 @@ export default function WorkbenchClient({
         onClose={() => setStatusOpen(false)}
         rows={envRows}
         missing={missingEnv}
-        activeModel={metaInfo.model}
+        activeModel={metaInfo.model || activeModel}
         llmBaseUrl={llmBaseUrl}
+        runtime={runtimeName}
       />
     </div>
   );

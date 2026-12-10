@@ -1,19 +1,19 @@
 # dependencies
 node_modules
 
-# next.js
+# next.js & cloudflare
 .next/
 out/
+.wrangler/
 next-env.d.ts
 *.tsbuildinfo
 
-# env
+# env & secrets
 .env
 .env.local
 .env*.local
-
-# vercel
-.vercel
+.dev.vars
+.dev.vars.*
 
 # misc
 .DS_Store

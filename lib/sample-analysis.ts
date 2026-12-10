@@ -1,4 +1,4 @@
-import type { WorkbenchAnalysis } from "../types/wechat";
+import type { WorkbenchAnalysis } from "../types/studio";
 
 export const SAMPLE_WORKBENCH_ANALYSIS: WorkbenchAnalysis = {
   title: "Obsidian Studio AI 算力控制台",

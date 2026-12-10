@@ -1,12 +1,7 @@
 "use client";
 
 import { useState } from "react";
-
-export interface EnvStatusRow {
-  key: string;
-  value: string;
-  ok: boolean;
-}
+import type { EnvStatusRow } from "../../types/studio";
 
 interface StatusModalProps {
   open: boolean;
@@ -15,6 +10,7 @@ interface StatusModalProps {
   missing: string[];
   activeModel: string;
   llmBaseUrl: string;
+  runtime: string;
 }
 
 export default function StatusModal({
@@ -24,6 +20,7 @@ export default function StatusModal({
   missing,
   activeModel,
   llmBaseUrl,
+  runtime,
 }: StatusModalProps) {
   const [healthResult, setHealthResult] = useState<string>("");
   const [checking, setChecking] = useState(false);
@@ -34,8 +31,10 @@ export default function StatusModal({
     setChecking(true);
     try {
       const res = await fetch("/api/health");
-      const json = await res.json();
-      setHealthResult(`HTTP ${res.status} · ok=${String(json.ok)} · ts=${json.ts}`);
+      const json = (await res.json()) as { ok?: boolean; ts?: number; runtime?: string };
+      setHealthResult(
+        `HTTP ${res.status} · ok=${String(json.ok)} · runtime=${json.runtime ?? "cf"} · ts=${json.ts}`
+      );
     } catch (e) {
       setHealthResult(`检查失败: ${(e as Error).message}`);
     } finally {
@@ -43,7 +42,7 @@ export default function StatusModal({
     }
   }
 
-  const allOk = missing.length === 0;
+  const llmReady = !missing.some((m) => m.startsWith("LLM_"));
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -58,10 +57,11 @@ export default function StatusModal({
         >
           <div>
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>
-              系统环境与企业微信网关状态
+              系统环境与 Cloudflare Workers 状态
             </h2>
             <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--obs-muted)" }}>
-              当前主模型：<code style={{ color: "#6ee7b7" }}>{activeModel}</code> · 端点：
+              运行时：<code style={{ color: "#6ee7b7" }}>{runtime}</code> · 主模型：
+              <code style={{ color: "#6ee7b7" }}>{activeModel}</code> · 端点：
               <code>{llmBaseUrl || "未配置"}</code>
             </p>
           </div>
@@ -75,14 +75,16 @@ export default function StatusModal({
             padding: "12px 14px",
             borderRadius: 12,
             marginBottom: 16,
-            border: `1px solid ${allOk ? "rgba(52,211,153,0.35)" : "rgba(251,191,36,0.35)"}`,
-            background: allOk ? "rgba(16,185,129,0.12)" : "rgba(245,158,11,0.10)",
+            border: `1px solid ${llmReady ? "rgba(52,211,153,0.35)" : "rgba(251,191,36,0.35)"}`,
+            background: llmReady ? "rgba(16,185,129,0.12)" : "rgba(245,158,11,0.10)",
             fontSize: 13,
           }}
         >
-          {allOk
-            ? "✅ 企业微信 + Figma + 视觉模型全链路环境变量已就绪"
-            : `⚠️ 未配置项（不影响纯网页截图分析）：${missing.join(", ")}`}
+          {llmReady
+            ? missing.length === 0
+              ? "✅ Cloudflare Workers 视觉解析引擎与 Figma 接口全链路已就绪"
+              : `✅ 视觉模型已就绪（支持 Ctrl+V 截图秒级解析）；未配置项：${missing.join(", ")}`
+            : `⚠️ 核心模型配置缺失：${missing.join(", ")}`}
         </div>
 
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
@@ -128,7 +130,7 @@ export default function StatusModal({
                     borderBottom: "1px solid rgba(255,255,255,0.05)",
                   }}
                 >
-                  {r.ok ? "✅" : "❌"}
+                  {r.ok ? "✅" : "⚠️"}
                 </td>
               </tr>
             ))}
@@ -147,8 +149,9 @@ export default function StatusModal({
             lineHeight: 1.7,
           }}
         >
-          <strong style={{ color: "var(--obs-fg)" }}>企业微信回调端点：</strong>
-          <code>/api/wechat</code>（安全模式，5 秒回包 + <code>waitUntil</code> 异步分析）
+          <strong style={{ color: "var(--obs-fg)" }}>Worker API 端点：</strong>
+          <code>POST /api/analyze</code>（双路并发视觉解析 + 实时渲染） ·{" "}
+          <code>GET /api/health</code>
           <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 10 }}>
             <button className="wb-pill-btn" onClick={runHealthCheck} disabled={checking}>
               {checking ? "检测中..." : "检测 /api/health"}
