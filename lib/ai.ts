@@ -230,9 +230,9 @@ const WORKBENCH_META_SYSTEM_PROMPT = `你是一位资深 UI 架构师与体验�
   "title": "界面简明标题（如：暗黑翡翠绿关于作者卡片）",
   "componentType": "组件/页面类型（如：个人介绍卡片 / AI 控制台）",
   "aestheticStyle": "美学风格标签（如：Obsidian Dark + Emerald Glow）",
-  "summary": "2 句话以内的核心设计诊断与视觉特点总结",
+  "summary": "1 句话以内的精简设计诊断（不超过 35 字）",
   "usabilityScore": 8.7,
-  "interfaceLevels": ["层级1：...", "层级2：...", "层级3：..."],
+  "interfaceLevels": ["模块1：简短说明", "模块2：简短说明"],
   "colors": [
     { "name": "主背景", "hex": "#0D0D0F", "role": "background", "usage": "全局画布底色" },
     { "name": "主强调", "hex": "#10B981", "role": "primary", "usage": "按钮与聚焦高光" }

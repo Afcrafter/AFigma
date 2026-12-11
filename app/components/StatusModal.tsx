@@ -11,6 +11,7 @@ interface StatusModalProps {
   activeModel: string;
   llmBaseUrl: string;
   runtime: string;
+  apiUnavailable?: boolean;
 }
 
 export default function StatusModal({
@@ -21,6 +22,7 @@ export default function StatusModal({
   activeModel,
   llmBaseUrl,
   runtime,
+  apiUnavailable = false,
 }: StatusModalProps) {
   const [healthResult, setHealthResult] = useState<string>("");
   const [checking, setChecking] = useState(false);
@@ -31,7 +33,19 @@ export default function StatusModal({
     setChecking(true);
     try {
       const res = await fetch("/api/health");
-      const json = (await res.json()) as { ok?: boolean; ts?: number; runtime?: string };
+      const text = await res.text();
+      let json: { ok?: boolean; ts?: number; runtime?: string } | null = null;
+      try {
+        json = JSON.parse(text) as { ok?: boolean; ts?: number; runtime?: string };
+      } catch {
+        json = null;
+      }
+      if (!json) {
+        setHealthResult(
+          `HTTP ${res.status} 返回非 JSON（静态预览站不含 Worker /api，请打开 https://blast.ccwu.cc）`
+        );
+        return;
+      }
       setHealthResult(
         `HTTP ${res.status} · ok=${String(json.ok)} · runtime=${json.runtime ?? "cf"} · ts=${json.ts}`
       );
@@ -42,7 +56,7 @@ export default function StatusModal({
     }
   }
 
-  const llmReady = !missing.some((m) => m.startsWith("LLM_"));
+  const llmReady = !apiUnavailable && !missing.some((m) => m.startsWith("LLM_"));
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -80,11 +94,13 @@ export default function StatusModal({
             fontSize: 13,
           }}
         >
-          {llmReady
-            ? missing.length === 0
-              ? "✅ Cloudflare Workers 视觉解析引擎与 Figma 接口全链路已就绪"
-              : `✅ 视觉模型已就绪（支持 Ctrl+V 截图秒级解析）；未配置项：${missing.join(", ")}`
-            : `⚠️ 核心模型配置缺失：${missing.join(", ")}`}
+          {apiUnavailable
+            ? "⚠️ 当前为纯静态托管预览（无 /api 后端），请访问 Cloudflare Workers 域名 https://blast.ccwu.cc 使用 AI 解析"
+            : llmReady
+              ? missing.length === 0
+                ? "✅ Cloudflare Workers 视觉解析引擎与 Figma 接口全链路已就绪"
+                : `✅ 视觉模型已就绪（支持 Ctrl+V 截图秒级解析）；未配置项：${missing.join(", ")}`
+              : `⚠️ 核心模型配置缺失：${missing.join(", ")}`}
         </div>
 
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>

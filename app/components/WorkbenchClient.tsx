@@ -54,6 +54,20 @@ async function compressImageFile(file: File | Blob): Promise<string> {
   });
 }
 
+async function safeReadJson<T>(res: Response, endpointLabel: string): Promise<T> {
+  const raw = await res.text();
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    if (/^\s*</.test(raw)) {
+      throw new Error(
+        `当前访问站点未提供 ${endpointLabel} 后端（返回了 HTML ${res.status} 页面）。若正在访问 Vercel 纯静态预览，请改用 Cloudflare Workers 域名（如 https://blast.ccwu.cc）。`
+      );
+    }
+    throw new Error(`接口 ${endpointLabel} 返回格式异常 (HTTP ${res.status})`);
+  }
+}
+
 function buildIframeSrcDoc(htmlPreview: string): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -79,6 +93,8 @@ export default function WorkbenchClient() {
   const [hasAccessPin, setHasAccessPin] = useState<boolean>(false);
   const [runtimeName, setRuntimeName] = useState<string>("cloudflare-workers");
   const [healthLoaded, setHealthLoaded] = useState<boolean>(false);
+  const [apiUnavailable, setApiUnavailable] = useState<boolean>(false);
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
 
   const [imageDataUrl, setImageDataUrl] = useState<string>("");
   const [figmaUrl, setFigmaUrl] = useState<string>("");
@@ -129,9 +145,15 @@ export default function WorkbenchClient() {
   useEffect(() => {
     let cancelled = false;
     fetch("/api/health")
-      .then((res) => (res.ok ? (res.json() as Promise<HealthStatusPayload>) : null))
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        return safeReadJson<HealthStatusPayload>(res, "/api/health");
+      })
       .then((data) => {
         if (!data || cancelled) return;
+        setApiUnavailable(false);
         setEnvRows(data.envRows ?? []);
         setMissingEnv(data.missing ?? []);
         if (data.activeModel) {
@@ -145,6 +167,8 @@ export default function WorkbenchClient() {
         setHealthLoaded(true);
       })
       .catch(() => {
+        if (cancelled) return;
+        setApiUnavailable(true);
         setHealthLoaded(true);
       });
     return () => {
@@ -198,13 +222,13 @@ export default function WorkbenchClient() {
           pin: pin || undefined,
         }),
       });
-      const json = (await res.json()) as {
+      const json = await safeReadJson<{
         ok?: boolean;
         error?: string;
         result?: WorkbenchAnalysis;
         sourceImageUrl?: string;
         meta?: { model?: string; durationMs?: number };
-      };
+      }>(res, "/api/analyze");
       if (!res.ok || !json.ok || !json.result) {
         throw new Error(json.error || `请求失败 (${res.status})`);
       }
@@ -293,16 +317,20 @@ export default function WorkbenchClient() {
 
           <button
             className={`wb-pill-btn ${
-              healthLoaded && !missingEnv.some((m) => m.startsWith("LLM_")) ? "active" : ""
+              healthLoaded && !apiUnavailable && !missingEnv.some((m) => m.startsWith("LLM_"))
+                ? "active"
+                : ""
             }`}
             onClick={() => setStatusOpen(true)}
           >
             <span>
               {!healthLoaded
                 ? "⚙ 检测状态..."
-                : !missingEnv.some((m) => m.startsWith("LLM_"))
-                  ? "● CF Workers 已就绪"
-                  : "⚙ 系统状态"}
+                : apiUnavailable
+                  ? "⚠ 无 /api 后端"
+                  : !missingEnv.some((m) => m.startsWith("LLM_"))
+                    ? "● CF Workers 已就绪"
+                    : "⚙ 系统状态"}
             </span>
           </button>
         </div>
@@ -330,9 +358,28 @@ export default function WorkbenchClient() {
       )}
 
       <main className="wb-main">
-        {/* 左侧：输入台 + Design Tokens / 规范诊断 */}
+        {/* 左侧：模块垂直堆叠区（未来新板块顺次往下扩展） */}
         <section className="wb-left-col">
           <div className="studio-glow-ring dropzone">
+            <div className="wb-card-head">
+              <span className="wb-card-title">视觉解析输入</span>
+              <button
+                type="button"
+                className={`wb-guide-toggle ${guideOpen ? "active" : ""}`}
+                onClick={() => setGuideOpen((v) => !v)}
+              >
+                {guideOpen ? "收起说明" : "设置说明"}
+              </button>
+            </div>
+
+            {guideOpen && (
+              <div className="wb-guide-box">
+                <div>1. <strong>截图模式</strong>：按 <code>Ctrl+V</code> 粘贴或上传图片，直接走视觉模型（免 Figma Token）。</div>
+                <div>2. <strong>环境依赖</strong>：在 Cloudflare Workers 配置 <code>LLM_API_KEY</code> 与 <code>LLM_BASE_URL</code> 即可解析。</div>
+                <div>3. <strong>访问域名</strong>：需通过 CF Workers 域名使用；纯静态预览页不含 <code>/api</code> 后端接口。</div>
+              </div>
+            )}
+
             <div
               className={`dropzone-area ${dragging ? "dragging" : ""}`}
               onClick={() => fileInputRef.current?.click()}
@@ -495,15 +542,15 @@ export default function WorkbenchClient() {
             )}
           </div>
 
-          {/* 左侧下半部分：Design Tokens & 体验审查 */}
-          <div className="glass-panel" style={{ padding: 18 }}>
+          {/* 左侧下板块：精简规范与 Design Tokens（未来板块顺次往下放） */}
+          <div className="glass-panel wb-left-panel-bottom" style={{ padding: 18 }}>
             <div
               style={{
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                gap: 10,
-                marginBottom: 14,
+                gap: 8,
+                marginBottom: 12,
                 flexWrap: "wrap",
               }}
             >
@@ -512,45 +559,45 @@ export default function WorkbenchClient() {
                   className={`wb-tab ${leftTab === "overview" ? "active" : ""}`}
                   onClick={() => setLeftTab("overview")}
                 >
-                  规范与审查
+                  设计概览
                 </button>
                 <button
                   className={`wb-tab ${leftTab === "tokens" ? "active" : ""}`}
                   onClick={() => setLeftTab("tokens")}
                 >
-                  Design Tokens ({analysis.colors.length})
+                  Tokens ({analysis.colors.length})
                 </button>
               </div>
               <span style={{ fontSize: 11.5, color: "var(--obs-muted)" }}>
-                {metaInfo.isSample ? "示例模式" : `${metaInfo.model} · ${((metaInfo.durationMs ?? 0) / 1000).toFixed(1)}s`}
+                {metaInfo.isSample ? "默认沙箱" : `${metaInfo.model} · ${((metaInfo.durationMs ?? 0) / 1000).toFixed(1)}s`}
               </span>
             </div>
 
             {leftTab === "overview" ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 <div
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
-                    alignItems: "flex-start",
-                    gap: 12,
+                    alignItems: "center",
+                    gap: 10,
                   }}
                 >
-                  <div>
-                    <div style={{ fontSize: 16, fontWeight: 600 }}>{analysis.title}</div>
-                    <div style={{ fontSize: 12, color: "var(--obs-accent-text)", marginTop: 3 }}>
-                      {analysis.componentType} · {analysis.aestheticStyle}
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 15, fontWeight: 600, color: "#fafafa" }}>{analysis.title}</div>
+                    <div style={{ fontSize: 11.5, color: "var(--obs-accent-text)", marginTop: 2 }}>
+                      {analysis.componentType}
                     </div>
                   </div>
                   <div
                     className="tabular-nums"
                     style={{
-                      padding: "6px 12px",
-                      borderRadius: 12,
+                      padding: "4px 10px",
+                      borderRadius: 10,
                       background: "var(--obs-accent-bg)",
                       border: "1px solid var(--obs-accent-border)",
                       fontWeight: 700,
-                      fontSize: 16,
+                      fontSize: 13.5,
                       color: "var(--obs-accent-text)",
                       whiteSpace: "nowrap",
                     }}
@@ -560,52 +607,35 @@ export default function WorkbenchClient() {
                 </div>
 
                 {analysis.summary && (
-                  <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: "var(--obs-muted)" }}>
+                  <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.55, color: "var(--obs-muted)" }}>
                     {analysis.summary}
                   </p>
                 )}
 
                 {analysis.interfaceLevels.length > 0 && (
-                  <div>
-                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "#e4e4e7" }}>
-                      📐 界面结构层级
-                    </div>
-                    <ul
-                      style={{
-                        margin: 0,
-                        paddingLeft: 18,
-                        fontSize: 12.5,
-                        lineHeight: 1.7,
-                        color: "var(--obs-muted)",
-                      }}
-                    >
-                      {analysis.interfaceLevels.map((lvl, idx) => (
-                        <li key={idx}>{lvl}</li>
+                  <div className="wb-compact-group">
+                    <div className="wb-section-label">结构层级</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                      {analysis.interfaceLevels.slice(0, 4).map((lvl, idx) => (
+                        <div key={idx} className="wb-level-row">
+                          <span className="wb-level-dot" />
+                          <span>{lvl}</span>
+                        </div>
                       ))}
-                    </ul>
+                    </div>
                   </div>
                 )}
 
                 {analysis.suggestions.length > 0 && (
-                  <div>
-                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8, color: "#e4e4e7" }}>
-                      💡 体验与视觉优化建议
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                      {analysis.suggestions.map((s, idx) => (
-                        <div
-                          key={idx}
-                          style={{
-                            padding: "10px 12px",
-                            borderRadius: 11,
-                            background: "rgba(255,255,255,0.03)",
-                            border: "1px solid var(--obs-border)",
-                          }}
-                        >
-                          <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                  <div className="wb-compact-group">
+                    <div className="wb-section-label">优化建议</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      {analysis.suggestions.slice(0, 3).map((s, idx) => (
+                        <div key={idx} className="wb-tip-row">
+                          <div style={{ fontSize: 12, fontWeight: 600, color: "#f4f4f5" }}>
                             <span
                               style={{
-                                fontSize: 10.5,
+                                fontSize: 10,
                                 padding: "1px 6px",
                                 borderRadius: 9999,
                                 marginRight: 6,
@@ -621,16 +651,11 @@ export default function WorkbenchClient() {
                             </span>
                             {s.title}
                           </div>
-                          <div
-                            style={{
-                              fontSize: 12,
-                              color: "var(--obs-muted)",
-                              marginTop: 4,
-                              lineHeight: 1.55,
-                            }}
-                          >
-                            {s.detail}
-                          </div>
+                          {s.detail && (
+                            <div style={{ fontSize: 11.5, color: "var(--obs-muted)", marginTop: 3, lineHeight: 1.45 }}>
+                              {s.detail}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -819,6 +844,7 @@ export default function WorkbenchClient() {
         activeModel={metaInfo.model || activeModel}
         llmBaseUrl={llmBaseUrl}
         runtime={runtimeName}
+        apiUnavailable={apiUnavailable}
       />
     </div>
   );
