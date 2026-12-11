@@ -390,6 +390,12 @@ body {
   width: 100%;
   margin: 0 auto;
   padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.wb-top-grid {
   display: grid;
   grid-template-columns: minmax(340px, 460px) minmax(0, 1fr);
   gap: 18px;
@@ -397,7 +403,7 @@ body {
 }
 
 @media (max-width: 1024px) {
-  .wb-main {
+  .wb-top-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -409,17 +415,99 @@ body {
   height: 100%;
 }
 
-.wb-left-panel-bottom {
+.wb-left-col > .dropzone {
   flex: 1;
-  display: flex;
-  flex-direction: column;
+  justify-content: space-between;
 }
 
 .wb-right-col {
   display: flex;
   flex-direction: column;
   height: 100%;
-  min-height: 680px;
+  min-height: 440px;
+}
+
+.wb-bottom-panel {
+  width: 100%;
+  overflow: hidden;
+}
+
+.wb-collapse-head {
+  padding: 13px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+
+.wb-collapse-body {
+  padding: 0 18px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  padding-top: 14px;
+}
+
+.wb-bottom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+@media (max-width: 900px) {
+  .wb-bottom-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wb-bottom-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wb-top-notice {
+  position: fixed;
+  top: 68px;
+  right: 22px;
+  z-index: 60;
+  padding: 9px 12px 9px 14px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(360px, calc(100vw - 32px));
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.58);
+}
+
+.wb-top-notice.ok {
+  background: rgba(9, 17, 28, 0.92);
+  border: 1px solid var(--obs-accent-border);
+  color: var(--obs-accent-soft);
+}
+
+.wb-top-notice.err {
+  background: rgba(34, 12, 18, 0.94);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.wb-notice-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.wb-notice-close:hover {
+  opacity: 1;
 }
 
 .wb-card-head {
@@ -652,14 +740,14 @@ body {
     #080a0f;
   background-size: 20px 20px;
   border-radius: 0 0 20px 20px;
-  min-height: 680px;
+  min-height: 380px;
 }
 
 .preview-frame {
   border: 1px solid var(--obs-border-strong);
   border-radius: 14px;
   background: #0b0e14;
-  min-height: 640px;
+  min-height: 350px;
   width: 100%;
   transition: width 0.35s var(--ease-sine);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);

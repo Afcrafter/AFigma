@@ -54,17 +54,15 @@ async function compressImageFile(file: File | Blob): Promise<string> {
   });
 }
 
-async function safeReadJson<T>(res: Response, endpointLabel: string): Promise<T> {
+async function safeReadJson<T>(res: Response, _endpointLabel: string): Promise<T> {
   const raw = await res.text();
   try {
     return JSON.parse(raw) as T;
   } catch {
     if (/^\s*</.test(raw)) {
-      throw new Error(
-        `当前访问站点未提供 ${endpointLabel} 后端（返回了 HTML ${res.status} 页面）。若正在访问 Vercel 纯静态预览，请改用 Cloudflare Workers 域名（如 https://blast.ccwu.cc）。`
-      );
+      throw new Error("无 /api 后端，请用 CF 域名访问");
     }
-    throw new Error(`接口 ${endpointLabel} 返回格式异常 (HTTP ${res.status})`);
+    throw new Error(`接口异常 (${res.status})`);
   }
 }
 
@@ -95,6 +93,7 @@ export default function WorkbenchClient() {
   const [healthLoaded, setHealthLoaded] = useState<boolean>(false);
   const [apiUnavailable, setApiUnavailable] = useState<boolean>(false);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
+  const [bottomOpen, setBottomOpen] = useState<boolean>(false);
 
   const [imageDataUrl, setImageDataUrl] = useState<string>("");
   const [figmaUrl, setFigmaUrl] = useState<string>("");
@@ -103,8 +102,7 @@ export default function WorkbenchClient() {
   const [pin, setPin] = useState<string>("");
 
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string>("");
-  const [toast, setToast] = useState<string>("");
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const [analysis, setAnalysis] = useState<WorkbenchAnalysis>(SAMPLE_WORKBENCH_ANALYSIS);
@@ -119,11 +117,13 @@ export default function WorkbenchClient() {
   const [viewport, setViewport] = useState<ViewportSize>("desktop");
   const [statusOpen, setStatusOpen] = useState(false);
 
+  const noticeTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(""), 2400);
+  const showNotice = useCallback((text: string, kind: "ok" | "err" = "ok") => {
+    setNotice({ kind, text });
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 3200);
   }, []);
 
   const handleImageBlob = useCallback(
@@ -132,13 +132,12 @@ export default function WorkbenchClient() {
         const compressed = await compressImageFile(blob);
         setImageDataUrl(compressed);
         setSourcePreviewUrl(compressed);
-        setErrorMsg("");
-        showToast("已载入截图，点击「开始视觉解析」即可生成预览");
+        showNotice("已载入截图，点击开始解析", "ok");
       } catch (e) {
-        setErrorMsg((e as Error).message);
+        showNotice((e as Error).message, "err");
       }
     },
-    [showToast]
+    [showNotice]
   );
 
   // 启动时读取 Worker 运行时状态与主模型映射
@@ -199,16 +198,16 @@ export default function WorkbenchClient() {
   async function runAnalyze(explicitMode?: "image" | "figma") {
     const mode = explicitMode ?? (imageDataUrl ? "image" : "figma");
     if (mode === "image" && !imageDataUrl) {
-      setErrorMsg("请先粘贴（Ctrl+V）或上传一张 UI 截图，或在下方填入 Figma 链接");
+      showNotice("请先粘贴截图或填入 Figma 链接", "err");
       return;
     }
     if (mode === "figma" && !figmaUrl.trim()) {
-      setErrorMsg("请填写 Figma 画板链接，或直接粘贴截图");
+      showNotice("请粘贴截图或填写 Figma 链接", "err");
       return;
     }
 
     setLoading(true);
-    setErrorMsg("");
+    setNotice(null);
     try {
       const res = await fetch("/api/analyze", {
         method: "POST",
@@ -240,9 +239,10 @@ export default function WorkbenchClient() {
         isSample: false,
       });
       setRightTab("render");
-      showToast("解析与渲染代码生成完成");
+      setBottomOpen(true);
+      showNotice("解析与渲染完成", "ok");
     } catch (e) {
-      setErrorMsg((e as Error).message);
+      showNotice((e as Error).message, "err");
     } finally {
       setLoading(false);
     }
@@ -250,8 +250,8 @@ export default function WorkbenchClient() {
 
   function copyText(text: string, label: string) {
     navigator.clipboard.writeText(text).then(
-      () => showToast(`已复制 ${label}`),
-      () => showToast("复制失败，请手动选中复制")
+      () => showNotice(`已复制 ${label}`, "ok"),
+      () => showNotice("复制失败，请手动复制", "err")
     );
   }
 
@@ -262,13 +262,13 @@ export default function WorkbenchClient() {
       lines.push(`  --token-${varName}: ${c.hex}; /* ${c.name} */`);
     }
     lines.push("}");
-    copyText(lines.join("\n"), "CSS :root 变量");
+    copyText(lines.join("\n"), "CSS 变量");
   }
 
   function openInNewWindow() {
     const win = window.open("", "_blank");
     if (!win) {
-      showToast("浏览器拦截了新窗口，请允许弹窗后重试");
+      showNotice("新窗口被拦截，请允许弹窗", "err");
       return;
     }
     win.document.open();
@@ -309,7 +309,7 @@ export default function WorkbenchClient() {
               setAnalysis(SAMPLE_WORKBENCH_ANALYSIS);
               setMetaInfo({ model: modelOverride, isSample: true });
               setRightTab("render");
-              showToast("已恢复默认示例展示");
+              showNotice("已恢复默认沙箱", "ok");
             }}
           >
             示例预览
@@ -336,52 +336,50 @@ export default function WorkbenchClient() {
         </div>
       </header>
 
-      {toast && (
+      {notice && (
         <div
-          style={{
-            position: "fixed",
-            bottom: 20,
-            right: 20,
-            zIndex: 60,
-            padding: "8px 16px",
-            borderRadius: 9999,
-            fontSize: 12.5,
-            background: "rgba(9, 17, 28, 0.92)",
-            backdropFilter: "blur(14px)",
-            border: "1px solid var(--obs-accent-border)",
-            color: "var(--obs-accent-soft)",
-            boxShadow: "0 14px 36px rgba(0,0,0,0.55)",
-          }}
+          role="status"
+          className={`wb-top-notice ${notice.kind === "err" ? "err" : "ok"}`}
         >
-          ✓ {toast}
+          <span>{notice.kind === "err" ? "⚠" : "✓"} {notice.text}</span>
+          <button
+            type="button"
+            className="wb-notice-close"
+            aria-label="关闭提醒"
+            onClick={() => setNotice(null)}
+          >
+            ✕
+          </button>
         </div>
       )}
 
       <main className="wb-main">
-        {/* 左侧：模块垂直堆叠区（未来新板块顺次往下扩展） */}
-        <section className="wb-left-col">
-          <div className="studio-glow-ring dropzone">
-            <div className="wb-card-head">
-              <span className="wb-card-title">视觉解析输入</span>
-              <button
-                type="button"
-                className={`wb-guide-toggle ${guideOpen ? "active" : ""}`}
-                onClick={() => setGuideOpen((v) => !v)}
-              >
-                {guideOpen ? "收起说明" : "设置说明"}
-              </button>
-            </div>
-
-            {guideOpen && (
-              <div className="wb-guide-box">
-                <div>1. <strong>截图模式</strong>：按 <code>Ctrl+V</code> 粘贴或上传图片，直接走视觉模型（免 Figma Token）。</div>
-                <div>2. <strong>环境依赖</strong>：在 Cloudflare Workers 配置 <code>LLM_API_KEY</code> 与 <code>LLM_BASE_URL</code> 即可解析。</div>
-                <div>3. <strong>访问域名</strong>：需通过 CF Workers 域名使用；纯静态预览页不含 <code>/api</code> 后端接口。</div>
+        {/* 第一、二板块并排对齐：1. 视觉解析输入（左） + 2. 实时渲染预览（右） */}
+        <div className="wb-top-grid">
+          {/* 板块 1：视觉解析输入 */}
+          <section className="wb-left-col">
+            <div className="studio-glow-ring dropzone">
+              <div className="wb-card-head">
+                <span className="wb-card-title">视觉解析输入</span>
+                <button
+                  type="button"
+                  className={`wb-guide-toggle ${guideOpen ? "active" : ""}`}
+                  onClick={() => setGuideOpen((v) => !v)}
+                >
+                  {guideOpen ? "收起说明" : "设置说明"}
+                </button>
               </div>
-            )}
 
-            <div
-              className={`dropzone-area ${dragging ? "dragging" : ""}`}
+              {guideOpen && (
+                <div className="wb-guide-box">
+                  <div>1. <strong>截图模式</strong>：按 <code>Ctrl+V</code> 粘贴或上传图片，直连视觉模型（免 Token）。</div>
+                  <div>2. <strong>环境变量</strong>：在 Cloudflare Workers 配置 <code>LLM_API_KEY</code> 与 <code>LLM_BASE_URL</code>。</div>
+                  <div>3. <strong>访问域名</strong>：请使用绑定 CF Workers 的域名（静态站不含 <code>/api</code>）。</div>
+                </div>
+              )}
+
+              <div
+                className={`dropzone-area ${dragging ? "dragging" : ""}`}
               onClick={() => fileInputRef.current?.click()}
               onDragOver={(e) => {
                 e.preventDefault();
@@ -524,145 +522,209 @@ export default function WorkbenchClient() {
                 </span>
               </button>
             </div>
-
-            {errorMsg && (
-              <div
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  background: "rgba(239, 68, 68, 0.14)",
-                  border: "1px solid rgba(248, 113, 113, 0.35)",
-                  color: "#fecaca",
-                  fontSize: 12.5,
-                  lineHeight: 1.5,
-                }}
-              >
-                ⚠️ {errorMsg}
-              </div>
-            )}
           </div>
+        </section>
 
-          {/* 左侧下板块：精简规范与 Design Tokens（未来板块顺次往下放） */}
-          <div className="glass-panel wb-left-panel-bottom" style={{ padding: 18 }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 8,
-                marginBottom: 12,
-                flexWrap: "wrap",
-              }}
-            >
+          {/* 板块 2（原第三板块移至第二位）：实时沙箱渲染预览 */}
+          <section className="glass-panel wb-right-col">
+            <div className="bento-wash-glow" aria-hidden="true" />
+            <div className="preview-toolbar">
               <div className="wb-tabs">
                 <button
-                  className={`wb-tab ${leftTab === "overview" ? "active" : ""}`}
-                  onClick={() => setLeftTab("overview")}
+                  className={`wb-tab ${rightTab === "render" ? "active" : ""}`}
+                  onClick={() => setRightTab("render")}
                 >
-                  设计概览
+                  ✦ 实时渲染预览
                 </button>
                 <button
-                  className={`wb-tab ${leftTab === "tokens" ? "active" : ""}`}
-                  onClick={() => setLeftTab("tokens")}
+                  className={`wb-tab ${rightTab === "html" ? "active" : ""}`}
+                  onClick={() => setRightTab("html")}
                 >
-                  Tokens ({analysis.colors.length})
+                  HTML + Tailwind
+                </button>
+                <button
+                  className={`wb-tab ${rightTab === "react" ? "active" : ""}`}
+                  onClick={() => setRightTab("react")}
+                >
+                  React + TS
                 </button>
               </div>
-              <span style={{ fontSize: 11.5, color: "var(--obs-muted)" }}>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                {rightTab === "render" && (
+                  <div className="wb-tabs">
+                    <button
+                      className={`wb-tab ${viewport === "desktop" ? "active" : ""}`}
+                      onClick={() => setViewport("desktop")}
+                    >
+                      桌面
+                    </button>
+                    <button
+                      className={`wb-tab ${viewport === "tablet" ? "active" : ""}`}
+                      onClick={() => setViewport("tablet")}
+                    >
+                      平板
+                    </button>
+                    <button
+                      className={`wb-tab ${viewport === "mobile" ? "active" : ""}`}
+                      onClick={() => setViewport("mobile")}
+                    >
+                      手机
+                    </button>
+                  </div>
+                )}
+
+                <button className="wb-pill-btn" onClick={openInNewWindow}>
+                  新窗口预览
+                </button>
+                <button
+                  className="wb-pill-btn active"
+                  onClick={() =>
+                    copyText(
+                      rightTab === "react" ? analysis.reactCode : analysis.htmlPreview,
+                      rightTab === "react" ? "React 组件代码" : "HTML + Tailwind 代码"
+                    )
+                  }
+                >
+                  复制代码
+                </button>
+              </div>
+            </div>
+
+            {rightTab === "render" ? (
+              <div className="preview-viewport">
+                <iframe
+                  title="UI 实时沙箱渲染"
+                  className="preview-frame"
+                  style={{ width: iframeWidth }}
+                  sandbox="allow-scripts"
+                  srcDoc={iframeSrcDoc}
+                />
+              </div>
+            ) : (
+              <pre className="code-block">
+                <code>{rightTab === "react" ? analysis.reactCode : analysis.htmlPreview}</code>
+              </pre>
+            )}
+          </section>
+        </div>
+
+        {/* 板块 3（原第二板块移至最下方并支持折叠，未来陆续板块顺次往下放） */}
+        <section className="glass-panel wb-bottom-panel">
+          <div className="wb-collapse-head" onClick={() => setBottomOpen((v) => !v)}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", minWidth: 0 }}>
+              <span className="wb-card-title">{analysis.title}</span>
+              <span
+                className="tabular-nums"
+                style={{
+                  padding: "2px 8px",
+                  borderRadius: 9999,
+                  background: "var(--obs-accent-bg)",
+                  border: "1px solid var(--obs-accent-border)",
+                  fontWeight: 700,
+                  fontSize: 11.5,
+                  color: "var(--obs-accent-text)",
+                }}
+              >
+                {analysis.usabilityScore.toFixed(1)} / 10
+              </span>
+              <span style={{ fontSize: 12, color: "var(--obs-muted)" }}>
                 {metaInfo.isSample ? "默认沙箱" : `${metaInfo.model} · ${((metaInfo.durationMs ?? 0) / 1000).toFixed(1)}s`}
               </span>
             </div>
 
-            {leftTab === "overview" ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 10,
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 15, fontWeight: 600, color: "#fafafa" }}>{analysis.title}</div>
-                    <div style={{ fontSize: 11.5, color: "var(--obs-accent-text)", marginTop: 2 }}>
-                      {analysis.componentType}
-                    </div>
-                  </div>
-                  <div
-                    className="tabular-nums"
-                    style={{
-                      padding: "4px 10px",
-                      borderRadius: 10,
-                      background: "var(--obs-accent-bg)",
-                      border: "1px solid var(--obs-accent-border)",
-                      fontWeight: 700,
-                      fontSize: 13.5,
-                      color: "var(--obs-accent-text)",
-                      whiteSpace: "nowrap",
-                    }}
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }} onClick={(e) => e.stopPropagation()}>
+              {bottomOpen && (
+                <div className="wb-tabs">
+                  <button
+                    className={`wb-tab ${leftTab === "overview" ? "active" : ""}`}
+                    onClick={() => setLeftTab("overview")}
                   >
-                    {analysis.usabilityScore.toFixed(1)} / 10
-                  </div>
+                    设计概览
+                  </button>
+                  <button
+                    className={`wb-tab ${leftTab === "tokens" ? "active" : ""}`}
+                    onClick={() => setLeftTab("tokens")}
+                  >
+                    Tokens ({analysis.colors.length})
+                  </button>
                 </div>
+              )}
+              <button
+                type="button"
+                className={`wb-guide-toggle ${bottomOpen ? "active" : ""}`}
+                onClick={() => setBottomOpen((v) => !v)}
+              >
+                {bottomOpen ? "收起 ▲" : "展开详情 ▼"}
+              </button>
+            </div>
+          </div>
 
-                {analysis.summary && (
-                  <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.55, color: "var(--obs-muted)" }}>
-                    {analysis.summary}
-                  </p>
-                )}
-
-                {analysis.interfaceLevels.length > 0 && (
-                  <div className="wb-compact-group">
-                    <div className="wb-section-label">结构层级</div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                      {analysis.interfaceLevels.slice(0, 4).map((lvl, idx) => (
-                        <div key={idx} className="wb-level-row">
-                          <span className="wb-level-dot" />
-                          <span>{lvl}</span>
-                        </div>
-                      ))}
+          {bottomOpen && (
+            <div className="wb-collapse-body">
+              {leftTab === "overview" ? (
+                <div className="wb-bottom-grid">
+                  <div className="wb-bottom-col">
+                    <div style={{ fontSize: 12, color: "var(--obs-accent-text)", fontWeight: 600 }}>
+                      {analysis.componentType} · {analysis.aestheticStyle}
                     </div>
-                  </div>
-                )}
-
-                {analysis.suggestions.length > 0 && (
-                  <div className="wb-compact-group">
-                    <div className="wb-section-label">优化建议</div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                      {analysis.suggestions.slice(0, 3).map((s, idx) => (
-                        <div key={idx} className="wb-tip-row">
-                          <div style={{ fontSize: 12, fontWeight: 600, color: "#f4f4f5" }}>
-                            <span
-                              style={{
-                                fontSize: 10,
-                                padding: "1px 6px",
-                                borderRadius: 9999,
-                                marginRight: 6,
-                                background:
-                                  s.priority === "high"
-                                    ? "rgba(244,63,94,0.2)"
-                                    : "var(--obs-accent-bg)",
-                                color:
-                                  s.priority === "high" ? "#fda4af" : "var(--obs-accent-text)",
-                              }}
-                            >
-                              {s.priority.toUpperCase()}
-                            </span>
-                            {s.title}
-                          </div>
-                          {s.detail && (
-                            <div style={{ fontSize: 11.5, color: "var(--obs-muted)", marginTop: 3, lineHeight: 1.45 }}>
-                              {s.detail}
+                    {analysis.summary && (
+                      <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.55, color: "var(--obs-muted)" }}>
+                        {analysis.summary}
+                      </p>
+                    )}
+                    {analysis.interfaceLevels.length > 0 && (
+                      <div className="wb-compact-group">
+                        <div className="wb-section-label">结构层级</div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                          {analysis.interfaceLevels.slice(0, 4).map((lvl, idx) => (
+                            <div key={idx} className="wb-level-row">
+                              <span className="wb-level-dot" />
+                              <span>{lvl}</span>
                             </div>
-                          )}
+                          ))}
                         </div>
-                      ))}
-                    </div>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            ) : (
+
+                  {analysis.suggestions.length > 0 && (
+                    <div className="wb-bottom-col">
+                      <div className="wb-section-label">优化建议</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        {analysis.suggestions.slice(0, 3).map((s, idx) => (
+                          <div key={idx} className="wb-tip-row">
+                            <div style={{ fontSize: 12, fontWeight: 600, color: "#f4f4f5" }}>
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  padding: "1px 6px",
+                                  borderRadius: 9999,
+                                  marginRight: 6,
+                                  background:
+                                    s.priority === "high"
+                                      ? "rgba(244,63,94,0.2)"
+                                      : "var(--obs-accent-bg)",
+                                  color:
+                                    s.priority === "high" ? "#fda4af" : "var(--obs-accent-text)",
+                                }}
+                              >
+                                {s.priority.toUpperCase()}
+                              </span>
+                              {s.title}
+                            </div>
+                            {s.detail && (
+                              <div style={{ fontSize: 11.5, color: "var(--obs-muted)", marginTop: 3, lineHeight: 1.45 }}>
+                                {s.detail}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <span style={{ fontSize: 12.5, fontWeight: 600 }}>🎨 提取色板（点击复制 HEX）</span>
@@ -749,89 +811,7 @@ export default function WorkbenchClient() {
                 )}
               </div>
             )}
-          </div>
-        </section>
-
-        {/* 右侧：实时沙箱渲染预览 + HTML/React 源码检查 */}
-        <section className="glass-panel wb-right-col">
-          <div className="bento-wash-glow" aria-hidden="true" />
-          <div className="preview-toolbar">
-            <div className="wb-tabs">
-              <button
-                className={`wb-tab ${rightTab === "render" ? "active" : ""}`}
-                onClick={() => setRightTab("render")}
-              >
-                ✦ 实时渲染预览
-              </button>
-              <button
-                className={`wb-tab ${rightTab === "html" ? "active" : ""}`}
-                onClick={() => setRightTab("html")}
-              >
-                HTML + Tailwind
-              </button>
-              <button
-                className={`wb-tab ${rightTab === "react" ? "active" : ""}`}
-                onClick={() => setRightTab("react")}
-              >
-                React + TS
-              </button>
             </div>
-
-            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              {rightTab === "render" && (
-                <div className="wb-tabs">
-                  <button
-                    className={`wb-tab ${viewport === "desktop" ? "active" : ""}`}
-                    onClick={() => setViewport("desktop")}
-                  >
-                    桌面
-                  </button>
-                  <button
-                    className={`wb-tab ${viewport === "tablet" ? "active" : ""}`}
-                    onClick={() => setViewport("tablet")}
-                  >
-                    平板
-                  </button>
-                  <button
-                    className={`wb-tab ${viewport === "mobile" ? "active" : ""}`}
-                    onClick={() => setViewport("mobile")}
-                  >
-                    手机
-                  </button>
-                </div>
-              )}
-
-              <button className="wb-pill-btn" onClick={openInNewWindow}>
-                新窗口预览
-              </button>
-              <button
-                className="wb-pill-btn active"
-                onClick={() =>
-                  copyText(
-                    rightTab === "react" ? analysis.reactCode : analysis.htmlPreview,
-                    rightTab === "react" ? "React 组件代码" : "HTML + Tailwind 代码"
-                  )
-                }
-              >
-                复制代码
-              </button>
-            </div>
-          </div>
-
-          {rightTab === "render" ? (
-            <div className="preview-viewport">
-              <iframe
-                title="UI 实时沙箱渲染"
-                className="preview-frame"
-                style={{ width: iframeWidth }}
-                sandbox="allow-scripts"
-                srcDoc={iframeSrcDoc}
-              />
-            </div>
-          ) : (
-            <pre className="code-block">
-              <code>{rightTab === "react" ? analysis.reactCode : analysis.htmlPreview}</code>
-            </pre>
           )}
         </section>
       </main>
